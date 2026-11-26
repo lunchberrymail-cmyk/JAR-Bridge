@@ -12,15 +12,14 @@ import { createScriptHost } from './script-host';
 import { createRebuildStore, parseRebuiltEntries, promptMessages, replyText, withSavedRebuild } from './lumiverse-rebuild';
 import { hasScriptMacro, toScripts, withoutScriptMacros, withScriptMacro } from './script-source';
 import { createMyScripts } from './my-scripts';
-import { createProxyCapture, inboundApi, lorebookPrompt, PROXY_PERMISSION, toProxyCard } from './proxy-capture';
 
 type Job = { id: string; cancelled: boolean; timer: ReturnType<typeof setTimeout>; abort: AbortController };
 /** A rebuild with the user's own AI can take minutes for a large lorebook. */
-const LONG_COMMANDS: Record<string, number> = { 'rebuild-lumiverse': 15 * 60_000, 'proxy-card': 15 * 60_000 };
+const LONG_COMMANDS: Record<string, number> = { 'rebuild-lumiverse': 15 * 60_000 };
 const requestChannel = 'jar_bridge:request';
 const responseChannel = 'jar_bridge:response';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const commands = new Set(['check', 'connect', 'list', 'card', 'conversations', 'history', 'preview-link', 'lorebooks', 'capture-lorebook', 'rebuild-lorebook', 'attach-lorebook', 'delete-records', 'record-details', 'direct-save', 'direct-status', 'direct-clear', 'direct-preview', 'attach-scripts', 'detach-scripts', 'rebuild-lumiverse', 'proxy-status', 'proxy-start', 'proxy-stop', 'proxy-new-key', 'proxy-forget', 'proxy-card', 'script-characters', 'script-list', 'script-save', 'script-remove', 'script-test']);
+const commands = new Set(['check', 'connect', 'list', 'card', 'conversations', 'history', 'preview-link', 'lorebooks', 'capture-lorebook', 'rebuild-lorebook', 'attach-lorebook', 'delete-records', 'record-details', 'direct-save', 'direct-status', 'direct-clear', 'direct-preview', 'attach-scripts', 'detach-scripts', 'rebuild-lumiverse', 'script-characters', 'script-list', 'script-save', 'script-remove', 'script-test']);
 /** Lumiverse entity IDs are opaque; accept only short route-safe tokens. */
 function isEntityId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value);
@@ -64,11 +63,6 @@ export function setupJarBackend(api: SpindleAPI): () => void {
   const rebuilds = createRebuildStore(api);
   // Scripts the user adds to any character, run the same way as imported ones.
   const myScripts = createMyScripts(api, scriptHost);
-  // Proxy capture: JanitorAI posts its assembled prompt to the bridge's public
-  // hook address. Hosts without the inbound HTTP feature simply never offer it.
-  const proxy = createProxyCapture(api);
-  const inbound = inboundApi(api);
-  const stopInbound = inbound?.onRequest(request => proxy.handle(request));
   // Earlier JAR record holding a closed-lorebook capture for a previewed record.
   const captureTargets = new Map<string, string>();
   let disposed = false;
@@ -161,35 +155,6 @@ export function setupJarBackend(api: SpindleAPI): () => void {
                 : command === 'script-remove' ? await myScripts.remove(request.characterId, request.scriptId, userId)
                   : await myScripts.test(request.characterId, request.script, request.lastMessage, userId);
           if (current()) reply({ result });
-          return;
-        }
-        if (command === 'proxy-status' || command === 'proxy-start' || command === 'proxy-stop' || command === 'proxy-new-key' || command === 'proxy-forget' || command === 'proxy-card') {
-          const granted = await api.permissions.getGranted();
-          if (!current()) return;
-          const basePath = inbound && granted.includes(PROXY_PERMISSION) ? inbound.getBasePath() : undefined;
-          if (command === 'proxy-card') {
-            const capture = await proxy.load(userId);
-            if (!current()) return;
-            if (!capture) throw new Error('Nothing is captured yet. Choose Start capture, then send one message on JanitorAI.');
-            const userName = typeof request.userName === 'string' ? request.userName.trim().slice(0, 100) : '';
-            let entries: Record<string, unknown>[] | undefined;
-            if (request.rebuild === true) {
-              if (!capture.lorebookText) throw new Error('No lorebook text was in this capture.');
-              if (!granted.includes('generation')) throw new Error('Allow Generation so the bridge can use your Lumiverse AI.');
-              const answer = replyText(await api.generate.quiet({ type: 'quiet', messages: lorebookPrompt(capture), parameters: { temperature: 0.2 }, userId, signal: job.abort.signal }));
-              if (!current()) return;
-              entries = parseRebuiltEntries(answer.text);
-            }
-            reply({ result: toProxyCard(capture, userName, entries) });
-            return;
-          }
-          if (!basePath && command !== 'proxy-status') throw new Error('Allow Inbound HTTP for JAR Bridge first. This Lumiverse may not support it yet.');
-          const result = command === 'proxy-start' ? await proxy.start(userId, basePath)
-            : command === 'proxy-stop' ? await proxy.stop(userId, basePath)
-              : command === 'proxy-new-key' ? await proxy.newKey(userId, basePath)
-                : command === 'proxy-forget' ? await proxy.forget(userId, basePath)
-                  : await proxy.status(userId, basePath);
-          if (current()) reply({ result: result.available ? result : { available: false, supported: !!inbound } });
           return;
         }
         if (command === 'direct-save' || command === 'direct-status' || command === 'direct-clear' || command === 'direct-preview') {
@@ -451,7 +416,7 @@ export function setupJarBackend(api: SpindleAPI): () => void {
   });
   // cors has no cancellation signal: ignore in-flight results after cancellation
   // and prevent any remaining request in a sequence from starting.
-  return () => { disposed = true; stopUuids(); scriptHost.dispose(); stopInbound?.(); off(); binding.dispose(); for (const job of jobs.values()) { job.cancelled = true; job.abort.abort(); clearTimeout(job.timer); } jobs.clear(); captureTargets.clear(); };
+  return () => { disposed = true; stopUuids(); scriptHost.dispose(); off(); binding.dispose(); for (const job of jobs.values()) { job.cancelled = true; job.abort.abort(); clearTimeout(job.timer); } jobs.clear(); captureTargets.clear(); };
 }
 
 declare const spindle: SpindleAPI;

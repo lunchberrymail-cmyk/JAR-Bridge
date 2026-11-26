@@ -11,7 +11,6 @@ import { createImportGuide } from './import-guide';
 import { createLorebooks } from './lorebooks-ui';
 import { createCleanup } from './cleanup-ui';
 import { createJanitorLogin } from './janitor-login-ui';
-import { createProxyCapture } from './proxy-ui';
 import { createScriptEditor } from './scripts-ui';
 import { bytesHash } from './content-hash';
 import { characterPageUrl, parseJanitorLink, withSourceNote } from './janitor-link';
@@ -22,8 +21,8 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') 
 function button(text: string, click: () => void, cls = 'jar-button') { const node = el('button', cls, text); node.type = 'button'; node.addEventListener('click', click); return node; }
 function object(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
 function isAbort(error: unknown) { return error instanceof Error && error.name === 'AbortError'; }
-/** Cards read with the JanitorAI login or a proxy capture have no JAR record behind them. */
-function isJarFree(recordId: string) { return recordId.startsWith('jai-') || recordId.startsWith('proxy-'); }
+/** Cards read with the JanitorAI login have no JAR record behind them. */
+function isJarFree(recordId: string) { return recordId.startsWith('jai-'); }
 
 export function setup(ctx: SpindleFrontendContext) {
   let disposed = false, busy = false, generation = 0, connected = false, mode: 'archive' | 'file' | 'history' | 'scripts' = 'archive';
@@ -191,16 +190,6 @@ export function setup(ctx: SpindleFrontendContext) {
       updateControls(); previewName.focus({ preventScroll: true }); preview.scrollIntoView?.({ block: 'start', behavior: 'auto' });
     } });
   linkPanel.append(janitorLogin.root);
-  const proxyCapture = createProxyCapture(ctx, { client,
-    onBusy: value => { busy = value; updateControls(); renderList(); },
-    onCard: card => {
-      if (disposed || mode !== 'archive') return;
-      generation++; resetSelection();
-      selected = card; restoreOutcome(); renderPreview();
-      message(uncertain ? 'An earlier import could not be confirmed. Check your character library before retrying.' : imported ? 'This character is already imported.' : 'Captured through JanitorAI’s proxy. Review the card, then choose Import to Lumiverse.');
-      updateControls(); previewName.focus({ preventScroll: true }); preview.scrollIntoView?.({ block: 'start', behavior: 'auto' });
-    } });
-  linkPanel.append(proxyCapture.root);
   const lorebooks = createLorebooks(ctx, { client, getBaseUrl: () => address.value.trim(), onBusy: value => { busy = value; updateControls(); renderList(); },
     // JAR saves each capture as its own record. Load the recovered card from it
     // directly: previewing the link again would make JAR add another record.
@@ -269,7 +258,7 @@ export function setup(ctx: SpindleFrontendContext) {
     status.hidden = guideVisible || mode === 'history' || mode === 'scripts' || !status.textContent;
     preview.hidden = guideVisible || mode === 'history' || !selected;
     cleanup.setBusy(busy); cleanupToggle.disabled = busy; cleanupToggle.textContent = cleanup.open ? 'Done cleaning up' : 'Clean up JAR…';
-    janitorLogin.setBusy(busy); proxyCapture.setBusy(busy); scriptEditor.setBusy(busy);
+    janitorLogin.setBusy(busy); scriptEditor.setBusy(busy);
     lorebooks.setBusy(busy); lorebooks.root.hidden = guideVisible || mode !== 'archive' || !(selected || hiddenRecordId) || (!!selected && isJarFree(selected.recordId));
     continueHistory.hidden = !returnToHistory || !connected; continueHistory.disabled = busy;
     root.setAttribute('aria-busy', String(busy));
@@ -441,5 +430,5 @@ export function setup(ctx: SpindleFrontendContext) {
   if (firstVisit) showGuide();
   const stopOpen = ctx.events.on('jar_bridge:open_import', openWindow);
   const stopActivation = tab.onActivate(openWindow);
-  return () => { disposed = true; generation++; abort.abort(); stopOpen(); stopActivation(); window?.dismiss(); guide.destroy(); chatHistory.destroy(); lorebooks.destroy(); cleanup.destroy(); janitorLogin.destroy(); proxyCapture.destroy(); scriptEditor.destroy(); client.dispose(); tab.destroy(); removeStyle(); };
+  return () => { disposed = true; generation++; abort.abort(); stopOpen(); stopActivation(); window?.dismiss(); guide.destroy(); chatHistory.destroy(); lorebooks.destroy(); cleanup.destroy(); janitorLogin.destroy(); scriptEditor.destroy(); client.dispose(); tab.destroy(); removeStyle(); };
 }
