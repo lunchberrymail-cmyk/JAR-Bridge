@@ -184,3 +184,10 @@
 .jar-direct > summary { color:#bfa9d4; font-size:12px; cursor:pointer; }
 .jar-direct .jar-field { margin-top:10px; }
 .jar-direct > .jar-button { margin-top:8px; }
+
+/* Card scripts editor */
+.jar-bridge .jar-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.45; tab-size: 2; white-space: pre; overflow: auto; }
+.jar-bridge textarea.jar-code { width: 100%; min-height: 220px; resize: vertical; box-sizing: border-box; }
+.jar-bridge .jar-test-output { white-space: pre-wrap; max-height: 260px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--lumiverse-border, rgba(127,127,127,.3)); margin: 8px 0 0; }
+.jar-bridge .jar-scripts-editor .jar-list-item { display: flex; align-items: center; gap: 10px; }
+.jar-bridge .jar-scripts-editor .jar-list-item > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }

@@ -35,6 +35,21 @@ export interface JarCardResult {
   sourceUrl?: string;
 }
 /** The saved JanitorAI login, described without the token itself. */
+/** The proxy capture's address, key and latest capture; never the captured text. */
+export interface ProxyStatus {
+  available: boolean;
+  /** Path after the Lumiverse address. */
+  path?: string;
+  key?: string;
+  armedUntil?: number;
+  capture?: { name: string; capturedAt: number; lorebookChars: number };
+}
+/** Characters to pick for adding a script. */
+export interface ScriptCharacters { characters: { id: string; name: string }[] }
+/** One character's own scripts, with their code, for the script editor. */
+export interface ScriptEditorResult { characterId: string; name: string; scripts: { id: string; title: string; source: string }[] }
+/** What a test run of one script added; nothing is saved. */
+export interface ScriptTestResult { personality: string; scenario: string; errors: string[] }
 export interface DirectStatus { saved: boolean; expiresAt?: number; expired?: boolean; account?: string }
 export interface JarDeleteResult { deleted: string[]; failed: string[] }
 /** What cleanup needs to tell copies of one character apart; never the captured content. */
@@ -55,7 +70,9 @@ export interface JarLinkResult {
 }
 export type JarCommand = 'check' | 'connect' | 'list' | 'card' | 'conversations' | 'history' | 'preview-link'
   | 'lorebooks' | 'capture-lorebook' | 'rebuild-lorebook' | 'attach-lorebook' | 'delete-records' | 'record-details'
-  | 'direct-save' | 'direct-status' | 'direct-clear' | 'direct-preview' | 'attach-scripts' | 'detach-scripts' | 'rebuild-lumiverse' | 'cancel';
+  | 'direct-save' | 'direct-status' | 'direct-clear' | 'direct-preview' | 'attach-scripts' | 'detach-scripts' | 'rebuild-lumiverse'
+  | 'proxy-status' | 'proxy-start' | 'proxy-stop' | 'proxy-new-key' | 'proxy-forget' | 'proxy-card'
+  | 'script-characters' | 'script-list' | 'script-save' | 'script-remove' | 'script-test' | 'cancel';
 export interface JarRequest {
   type: 'jar_bridge:request'; id: string; command: JarCommand;
   baseUrl?: string; recordId?: string; chatId?: string; sourceUrl?: string;
@@ -66,11 +83,20 @@ export interface JarRequest {
   recordIds?: string[];
   /** A pasted JanitorAI login, sent once to be checked and stored; never returned. */
   token?: string;
+  /** Name JanitorAI wrote for {{user}} in a proxy capture. */
+  userName?: string;
+  /** Rebuild the captured lorebook text with the user's Lumiverse AI. */
+  rebuild?: boolean;
+  /** Script editor: a character search, one script, a script ID, or a test message. */
+  search?: string;
+  script?: { id?: string; title: string; source: string };
+  scriptId?: string;
+  lastMessage?: string;
 }
 export interface JarResponse {
   type: 'jar_bridge:response'; id: string; command: Exclude<JarCommand, 'cancel'>;
   result?: { version: string } | { version: string; captures: JarSummary[] } | { captures: JarSummary[] } | JarCardResult | JarConversationsResult | JarHistoryResult | JarLinkResult
-    | JarLorebooksResult | JarLorebookAction | { characterId: string; worldBookIds: string[] } | JarDeleteResult | JarRecordDetails | DirectStatus | JarScriptsResult;
+    | JarLorebooksResult | JarLorebookAction | { characterId: string; worldBookIds: string[] } | JarDeleteResult | JarRecordDetails | DirectStatus | JarScriptsResult | ProxyStatus | ScriptCharacters | ScriptEditorResult | ScriptTestResult;
   error?: string;
 }
 

@@ -11,6 +11,8 @@ import { createImportGuide } from './import-guide';
 import { createLorebooks } from './lorebooks-ui';
 import { createCleanup } from './cleanup-ui';
 import { createJanitorLogin } from './janitor-login-ui';
+import { createProxyCapture } from './proxy-ui';
+import { createScriptEditor } from './scripts-ui';
 import { bytesHash } from './content-hash';
 import { characterPageUrl, parseJanitorLink, withSourceNote } from './janitor-link';
 import type { JarHistoryResult } from './conversation-adapter';
@@ -20,9 +22,11 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') 
 function button(text: string, click: () => void, cls = 'jar-button') { const node = el('button', cls, text); node.type = 'button'; node.addEventListener('click', click); return node; }
 function object(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
 function isAbort(error: unknown) { return error instanceof Error && error.name === 'AbortError'; }
+/** Cards read with the JanitorAI login or a proxy capture have no JAR record behind them. */
+function isJarFree(recordId: string) { return recordId.startsWith('jai-') || recordId.startsWith('proxy-'); }
 
 export function setup(ctx: SpindleFrontendContext) {
-  let disposed = false, busy = false, generation = 0, connected = false, mode: 'archive' | 'file' | 'history' = 'archive';
+  let disposed = false, busy = false, generation = 0, connected = false, mode: 'archive' | 'file' | 'history' | 'scripts' = 'archive';
   let captures: JarSummary[] = [], selected: JarCardResult | undefined, chosenFile: File | undefined;
   let imported: ImportedCharacter | undefined, uncertain = false;
   // First visit opens the walkthrough. Without browser storage the guide stays
@@ -68,12 +72,14 @@ export function setup(ctx: SpindleFrontendContext) {
   const archiveTab = button('JanitorAI link', () => switchMode('archive'), 'jar-tab');
   const fileTab = button('Import card file', () => switchMode('file'), 'jar-tab');
   const historyTab = button('Chat history', () => switchMode('history'), 'jar-tab');
+  const scriptsTab = button('Card scripts', () => switchMode('scripts'), 'jar-tab');
   const archivePanel = el('section', 'jar-panel'); archivePanel.id = 'jar-archive-panel';
   const filePanel = el('section', 'jar-panel'); filePanel.id = 'jar-file-panel';
   const historyPanel = el('section', 'jar-panel'); historyPanel.id = 'jar-history-panel';
-  const sourceTabs = [[archiveTab, archivePanel, 'archive'], [fileTab, filePanel, 'file'], [historyTab, historyPanel, 'history']] as const;
+  const scriptsPanel = el('section', 'jar-panel'); scriptsPanel.id = 'jar-scripts-panel';
+  const sourceTabs = [[archiveTab, archivePanel, 'archive'], [fileTab, filePanel, 'file'], [historyTab, historyPanel, 'history'], [scriptsTab, scriptsPanel, 'scripts']] as const;
   for (const [node, panel, key] of sourceTabs) { node.id = `jar-${key}-tab`; node.setAttribute('role', 'tab'); node.setAttribute('aria-controls', panel.id); panel.setAttribute('role', 'tabpanel'); panel.setAttribute('aria-labelledby', node.id); tabs.append(node); }
-  tabs.addEventListener('keydown', event => { if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || busy) return; const current = sourceTabs.findIndex(([node]) => node === document.activeElement); if (current < 0) return; event.preventDefault(); const index = event.key === 'Home' ? 0 : event.key === 'End' ? 2 : (current + (event.key === 'ArrowLeft' ? 2 : 1)) % 3; const [next, , key] = sourceTabs[index]; switchMode(key); next.focus(); });
+  tabs.addEventListener('keydown', event => { if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || busy) return; const current = sourceTabs.findIndex(([node]) => node === document.activeElement); if (current < 0) return; event.preventDefault(); const last = sourceTabs.length - 1; const index = event.key === 'Home' ? 0 : event.key === 'End' ? last : (current + (event.key === 'ArrowLeft' ? last : 1)) % sourceTabs.length; const [next, , key] = sourceTabs[index]; switchMode(key); next.focus(); });
 
   const addressField = el('label', 'jar-field'); addressField.htmlFor = 'jar-address';
   const address = el('input', 'jar-input'); address.id = 'jar-address'; address.type = 'url'; address.value = 'http://127.0.0.1:4577'; address.autocomplete = 'off'; address.spellcheck = false;
@@ -185,6 +191,16 @@ export function setup(ctx: SpindleFrontendContext) {
       updateControls(); previewName.focus({ preventScroll: true }); preview.scrollIntoView?.({ block: 'start', behavior: 'auto' });
     } });
   linkPanel.append(janitorLogin.root);
+  const proxyCapture = createProxyCapture(ctx, { client,
+    onBusy: value => { busy = value; updateControls(); renderList(); },
+    onCard: card => {
+      if (disposed || mode !== 'archive') return;
+      generation++; resetSelection();
+      selected = card; restoreOutcome(); renderPreview();
+      message(uncertain ? 'An earlier import could not be confirmed. Check your character library before retrying.' : imported ? 'This character is already imported.' : 'Captured through JanitorAI’s proxy. Review the card, then choose Import to Lumiverse.');
+      updateControls(); previewName.focus({ preventScroll: true }); preview.scrollIntoView?.({ block: 'start', behavior: 'auto' });
+    } });
+  linkPanel.append(proxyCapture.root);
   const lorebooks = createLorebooks(ctx, { client, getBaseUrl: () => address.value.trim(), onBusy: value => { busy = value; updateControls(); renderList(); },
     // JAR saves each capture as its own record. Load the recovered card from it
     // directly: previewing the link again would make JAR add another record.
@@ -199,16 +215,18 @@ export function setup(ctx: SpindleFrontendContext) {
     } });
   previewTop.append(lorebooks.banner);
   historyPanel.append(chatHistory.root);
-  root.append(eyebrow, heading, intro, backToGuide, closeGuide, guide.root, tabs, connectionPanel, archivePanel, filePanel, historyPanel, preview, status, success, actions, lorebooks.root); tab.root.append(root);
+  const scriptEditor = createScriptEditor(ctx, { client, onBusy: value => { busy = value; updateControls(); renderList(); } });
+  scriptsPanel.append(scriptEditor.root);
+  root.append(eyebrow, heading, intro, backToGuide, closeGuide, guide.root, tabs, connectionPanel, archivePanel, filePanel, historyPanel, scriptsPanel, preview, status, success, actions, lorebooks.root); tab.root.append(root);
   /** Lorebooks belong to the previewed JAR record; reading them never captures anything. */
   function syncLorebooks() {
     if (disposed || busy || mode !== 'archive') return;
     // Cards read with the JanitorAI login have no JAR record to look lorebooks up in.
-    if (selected?.recordId.startsWith('jai-')) return;
+    if (selected && isJarFree(selected.recordId)) return;
     if (selected) { lorebooks.show(selected.recordId); lorebooks.setCharacter(imported); } else if (hiddenRecordId) lorebooks.show(hiddenRecordId, true);
   }
 
-  function message(text: string, tone = '') { if (disposed) return; status.textContent = text; status.dataset.tone = tone; status.hidden = guideVisible || mode === 'history' || !text; }
+  function message(text: string, tone = '') { if (disposed) return; status.textContent = text; status.dataset.tone = tone; status.hidden = guideVisible || mode === 'history' || mode === 'scripts' || !text; }
   async function navigate(target: { kind: 'drawer_tab' | 'route'; id: string }, params?: Record<string, string>) {
     try { if (!ctx.host.surfaces) throw new Error(); await ctx.host.surfaces.invoke(target, params); window?.dismiss(); }
     catch { message('Open your character library from Lumiverse’s sidebar.', 'warning'); }
@@ -232,7 +250,7 @@ export function setup(ctx: SpindleFrontendContext) {
   function restoreOutcome() { const key = sourceKey(); imported = importedSources.get(key); uncertain = uncertainSources.has(key); }
   function updateControls() {
     if (disposed) return;
-    for (const node of [address, connect, loadSaved, refresh, search, choose, fileInput, archiveTab, fileTab, historyTab, noAvatarInput, sourceLink]) node.disabled = busy;
+    for (const node of [address, connect, loadSaved, refresh, search, choose, fileInput, archiveTab, fileTab, historyTab, scriptsTab, noAvatarInput, sourceLink]) node.disabled = busy;
     loadLink.disabled = busy || !sourceLink.value.trim(); clearLink.disabled = busy || !sourceLink.value;
     useExisting.hidden = !pendingHistory; useExisting.disabled = busy;
     retry.hidden = !uncertain; retry.disabled = busy;
@@ -243,16 +261,16 @@ export function setup(ctx: SpindleFrontendContext) {
     guide.root.hidden = !guideVisible; backToGuide.hidden = guideVisible; closeGuide.hidden = !guideVisible; tabs.hidden = guideVisible;
     connectionPanel.hidden = guideVisible || mode !== 'archive';
     eyebrow.hidden = guideVisible; heading.hidden = guideVisible; intro.hidden = guideVisible;
-    archivePanel.hidden = guideVisible || mode !== 'archive'; filePanel.hidden = guideVisible || mode !== 'file'; historyPanel.hidden = guideVisible || mode !== 'history';
-    actions.hidden = guideVisible || mode === 'history' || !(selected || chosenFile);
+    archivePanel.hidden = guideVisible || mode !== 'archive'; filePanel.hidden = guideVisible || mode !== 'file'; historyPanel.hidden = guideVisible || mode !== 'history'; scriptsPanel.hidden = guideVisible || mode !== 'scripts';
+    actions.hidden = guideVisible || mode === 'history' || mode === 'scripts' || !(selected || chosenFile);
     // With a card preview, the import buttons sit at its end and stay pinned only while it is on screen.
     if (mode === 'archive' && selected) { if (actions.parentElement !== preview) preview.append(actions); }
     else if (actions.parentElement === preview) success.after(actions);
-    status.hidden = guideVisible || mode === 'history' || !status.textContent;
+    status.hidden = guideVisible || mode === 'history' || mode === 'scripts' || !status.textContent;
     preview.hidden = guideVisible || mode === 'history' || !selected;
     cleanup.setBusy(busy); cleanupToggle.disabled = busy; cleanupToggle.textContent = cleanup.open ? 'Done cleaning up' : 'Clean up JAR…';
-    janitorLogin.setBusy(busy);
-    lorebooks.setBusy(busy); lorebooks.root.hidden = guideVisible || mode !== 'archive' || !(selected || hiddenRecordId) || !!selected?.recordId.startsWith('jai-');
+    janitorLogin.setBusy(busy); proxyCapture.setBusy(busy); scriptEditor.setBusy(busy);
+    lorebooks.setBusy(busy); lorebooks.root.hidden = guideVisible || mode !== 'archive' || !(selected || hiddenRecordId) || (!!selected && isJarFree(selected.recordId));
     continueHistory.hidden = !returnToHistory || !connected; continueHistory.disabled = busy;
     root.setAttribute('aria-busy', String(busy));
   }
@@ -269,9 +287,10 @@ export function setup(ctx: SpindleFrontendContext) {
   function switchMode(next: typeof mode, historyStart?: HistoryStart) {
     if (disposed || busy) return;
     markGuideSeen(); generation++; client.cancel(); guideVisible = false; returnToHistory = false; mode = next; resetSelection();
-    archivePanel.hidden = next !== 'archive'; filePanel.hidden = next !== 'file'; historyPanel.hidden = next !== 'history';
+    archivePanel.hidden = next !== 'archive'; filePanel.hidden = next !== 'file'; historyPanel.hidden = next !== 'history'; scriptsPanel.hidden = next !== 'scripts';
     for (const [node, , kind] of sourceTabs) { node.setAttribute('aria-selected', String(next === kind)); node.tabIndex = next === kind ? 0 : -1; }
-    actions.hidden = true; status.hidden = next === 'history';
+    actions.hidden = true; status.hidden = next === 'history' || next === 'scripts';
+    if (next === 'scripts') scriptEditor.activate();
     if (next === 'history') chatHistory.activate(historyStart); else chatHistory.deactivate();
     message(''); renderList(); updateControls();
   }
@@ -422,5 +441,5 @@ export function setup(ctx: SpindleFrontendContext) {
   if (firstVisit) showGuide();
   const stopOpen = ctx.events.on('jar_bridge:open_import', openWindow);
   const stopActivation = tab.onActivate(openWindow);
-  return () => { disposed = true; generation++; abort.abort(); stopOpen(); stopActivation(); window?.dismiss(); guide.destroy(); chatHistory.destroy(); lorebooks.destroy(); cleanup.destroy(); janitorLogin.destroy(); client.dispose(); tab.destroy(); removeStyle(); };
+  return () => { disposed = true; generation++; abort.abort(); stopOpen(); stopActivation(); window?.dismiss(); guide.destroy(); chatHistory.destroy(); lorebooks.destroy(); cleanup.destroy(); janitorLogin.destroy(); proxyCapture.destroy(); scriptEditor.destroy(); client.dispose(); tab.destroy(); removeStyle(); };
 }

@@ -6,7 +6,7 @@ import { characterPageUrl, parseJanitorLink, type JanitorLink } from './janitor-
 type Command = Exclude<JarRequest['command'], 'cancel'>;
 type Result = JarResponse['result'];
 type Context = Pick<SpindleFrontendContext, 'sendToBackend' | 'onBackendMessage'>;
-export type RequestExtras = Pick<JarRequest, 'force' | 'characterId' | 'worldBookId' | 'trigger' | 'recordIds' | 'token'>;
+export type RequestExtras = Pick<JarRequest, 'force' | 'characterId' | 'worldBookId' | 'trigger' | 'recordIds' | 'token' | 'userName' | 'rebuild' | 'search' | 'script' | 'scriptId' | 'lastMessage'>;
 type Pending = {
   id: string;
   command: Command;
@@ -29,7 +29,7 @@ export class CancelledError extends Error {
 let clientSequence = 0;
 const TIMEOUT_MS = 90_000;
 /** Slightly longer than the backend's own limit, so its message arrives first. */
-const LONG_TIMEOUT_MS: Partial<Record<Command, number>> = { 'rebuild-lumiverse': 15 * 60_000 + 30_000 };
+const LONG_TIMEOUT_MS: Partial<Record<Command, number>> = { 'rebuild-lumiverse': 15 * 60_000 + 30_000, 'proxy-card': 15 * 60_000 + 30_000 };
 const GENERIC_ERROR = 'JAR could not complete this request. Check JAR and try again.';
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -48,6 +48,21 @@ function isResult(value: unknown, pending: Pending): value is NonNullable<Result
   if (pending.command === 'list') return Array.isArray(result.captures);
   if (pending.command === 'conversations') return result.recordId === pending.recordId && typeof result.characterName === 'string' && Array.isArray(result.conversations);
   if (pending.command === 'history') return result.recordId === pending.recordId && result.chatId === pending.chatId && typeof result.jsonl === 'string' && typeof result.characterName === 'string' && typeof result.userName === 'string' && typeof result.messageCount === 'number';
+  if (pending.command === 'script-characters') return Array.isArray(result.characters) && result.characters.every(item => { const row = object(item); return !!row && typeof row.id === 'string' && typeof row.name === 'string'; });
+  if (pending.command === 'script-list' || pending.command === 'script-save' || pending.command === 'script-remove') {
+    return result.characterId === pending.extras?.characterId && typeof result.name === 'string' && Array.isArray(result.scripts)
+      && result.scripts.every(item => { const row = object(item); return !!row && typeof row.id === 'string' && typeof row.title === 'string' && typeof row.source === 'string'; });
+  }
+  if (pending.command === 'script-test') return typeof result.personality === 'string' && typeof result.scenario === 'string' && Array.isArray(result.errors) && result.errors.every(item => typeof item === 'string');
+  if (pending.command === 'proxy-card') return isCardResult(result) && typeof result.recordId === 'string' && /^proxy-\d{1,16}$/.test(result.recordId);
+  if (pending.command === 'proxy-status' || pending.command === 'proxy-start' || pending.command === 'proxy-stop' || pending.command === 'proxy-new-key' || pending.command === 'proxy-forget') {
+    if (typeof result.available !== 'boolean') return false;
+    if (!result.available) return true;
+    const capture = object(result.capture);
+    return typeof result.path === 'string' && result.path.startsWith('/spindle-hooks/') && typeof result.key === 'string' && /^jarb_[0-9a-f]{64}$/.test(result.key)
+      && (result.armedUntil === undefined || typeof result.armedUntil === 'number')
+      && (result.capture === undefined || (!!capture && typeof capture.name === 'string' && typeof capture.capturedAt === 'number' && typeof capture.lorebookChars === 'number'));
+  }
   if (pending.command === 'direct-preview') return isCardResult(result) && typeof result.recordId === 'string' && /^jai-[0-9a-f-]{36}$/.test(result.recordId);
   if (pending.command === 'direct-save' || pending.command === 'direct-status' || pending.command === 'direct-clear') {
     return typeof result.saved === 'boolean' && (result.expiresAt === undefined || typeof result.expiresAt === 'number')
@@ -208,7 +223,7 @@ export function createJarClient(ctx: Context): {
         };
         active = pending;
         try {
-          ctx.sendToBackend({ type: 'jar_bridge:request', id: pending.id, command, baseUrl, ...(recordId !== undefined ? { recordId } : {}), ...(chatId !== undefined ? { chatId } : {}), ...(link ? { sourceUrl: link.sourceUrl } : {}), ...(extras?.force === true ? { force: true } : {}), ...(extras?.characterId !== undefined ? { characterId: extras.characterId } : {}), ...(extras?.worldBookId !== undefined ? { worldBookId: extras.worldBookId } : {}), ...(extras?.trigger !== undefined ? { trigger: extras.trigger } : {}), ...(extras?.recordIds !== undefined ? { recordIds: extras.recordIds } : {}), ...(extras?.token !== undefined ? { token: extras.token } : {}) } satisfies JarRequest);
+          ctx.sendToBackend({ type: 'jar_bridge:request', id: pending.id, command, baseUrl, ...(recordId !== undefined ? { recordId } : {}), ...(chatId !== undefined ? { chatId } : {}), ...(link ? { sourceUrl: link.sourceUrl } : {}), ...(extras?.force === true ? { force: true } : {}), ...(extras?.characterId !== undefined ? { characterId: extras.characterId } : {}), ...(extras?.worldBookId !== undefined ? { worldBookId: extras.worldBookId } : {}), ...(extras?.trigger !== undefined ? { trigger: extras.trigger } : {}), ...(extras?.recordIds !== undefined ? { recordIds: extras.recordIds } : {}), ...(extras?.token !== undefined ? { token: extras.token } : {}), ...(extras?.userName !== undefined ? { userName: extras.userName } : {}), ...(extras?.rebuild === true ? { rebuild: true } : {}), ...(extras?.search !== undefined ? { search: extras.search } : {}), ...(extras?.script !== undefined ? { script: extras.script } : {}), ...(extras?.scriptId !== undefined ? { scriptId: extras.scriptId } : {}), ...(extras?.lastMessage !== undefined ? { lastMessage: extras.lastMessage } : {}) } satisfies JarRequest);
         } catch {
           if (detach(pending)) reject(new Error('Could not send this request to the JAR bridge. Try again.'));
         }
