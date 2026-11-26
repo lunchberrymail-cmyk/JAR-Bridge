@@ -57,7 +57,7 @@ function isResult(value: unknown, pending: Pending): value is NonNullable<Result
   if (pending.command === 'proxy-card') return isCardResult(result) && typeof result.recordId === 'string' && /^proxy-\d{1,16}$/.test(result.recordId);
   if (pending.command === 'proxy-status' || pending.command === 'proxy-start' || pending.command === 'proxy-stop' || pending.command === 'proxy-new-key' || pending.command === 'proxy-forget') {
     if (typeof result.available !== 'boolean') return false;
-    if (!result.available) return true;
+    if (!result.available) return result.supported === undefined || typeof result.supported === 'boolean';
     const capture = object(result.capture);
     return typeof result.path === 'string' && result.path.startsWith('/spindle-hooks/') && typeof result.key === 'string' && /^jarb_[0-9a-f]{64}$/.test(result.key)
       && (result.armedUntil === undefined || typeof result.armedUntil === 'number')

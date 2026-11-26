@@ -38,6 +38,8 @@ export interface JarCardResult {
 /** The proxy capture's address, key and latest capture; never the captured text. */
 export interface ProxyStatus {
   available: boolean;
+  /** This Lumiverse has the Inbound HTTP feature at all. */
+  supported?: boolean;
   /** Path after the Lumiverse address. */
   path?: string;
   key?: string;

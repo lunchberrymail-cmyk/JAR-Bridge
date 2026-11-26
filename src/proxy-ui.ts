@@ -74,8 +74,9 @@ export function createProxyCapture(ctx: Pick<SpindleFrontendContext, 'permission
   function render() {
     if (disposed) return;
     const locked = busy || outerBusy, ready = !!state?.available;
-    unavailable.hidden = !checked || ready; allow.hidden = !checked || ready; allow.disabled = locked;
-    unavailable.textContent = 'Allow Inbound HTTP so JanitorAI can reach the bridge. If it is still unavailable afterwards, this Lumiverse does not support proxy capture yet.';
+    const supported = state?.supported !== false;
+    unavailable.hidden = !checked || ready; allow.hidden = !checked || ready || !supported; allow.disabled = locked;
+    unavailable.textContent = supported ? 'Allow Inbound HTTP so JanitorAI can reach the bridge.' : 'This Lumiverse does not support proxy capture yet. It needs the Inbound HTTP feature, which is not in Lumiverse itself so far.';
     setup.hidden = !ready;
     const origin = globalThis.location?.origin ?? '';
     url.value = ready && state?.path ? `${origin}${state.path}` : '';

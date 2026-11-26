@@ -189,7 +189,7 @@ export function setupJarBackend(api: SpindleAPI): () => void {
               : command === 'proxy-new-key' ? await proxy.newKey(userId, basePath)
                 : command === 'proxy-forget' ? await proxy.forget(userId, basePath)
                   : await proxy.status(userId, basePath);
-          if (current()) reply({ result });
+          if (current()) reply({ result: result.available ? result : { available: false, supported: !!inbound } });
           return;
         }
         if (command === 'direct-save' || command === 'direct-status' || command === 'direct-clear' || command === 'direct-preview') {
