@@ -21,8 +21,19 @@ export function promptMessages(value: unknown): PromptMessage[] {
     return { role: row.role, content: row.content } as PromptMessage;
   });
   if (size > MAX_PROMPT_CHARS) throw new Error('This captured lorebook is too large to rebuild in one request.');
-  if (!messages.some(message => message.role === 'user' && message.content.trim())) throw new Error('JAR found no closed-lorebook text in its capture. Capture the closed lorebook again, then rebuild.');
   return messages;
+}
+
+/**
+ * True when JAR's prompt has nothing to rebuild from. JAR ends its user message
+ * with a one-line heading ("Raw lorebook text to convert into entries:") and the
+ * text; when its separator removed everything, only the heading is left.
+ */
+export function lacksLoreText(messages: PromptMessage[]): boolean {
+  const user = messages.filter(message => message.role === 'user').map(message => message.content).join('\n\n').trim();
+  if (!user) return true;
+  const source = user.split('\n\n---\n\n').pop()!.trim();
+  return !source.includes('\n') && source.endsWith(':');
 }
 
 /** The model's JSON, without code fences or chatter around it (as JAR reads it). */

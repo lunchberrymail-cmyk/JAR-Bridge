@@ -1,6 +1,6 @@
 import type { SpindleAPI } from 'lumiverse-spindle-types';
 import { isRecordId, normalizeSummaries, object, toCardV2, type JarCardResult, type JarDeleteResult, type JarLinkResult, type JarRecordDetails, type JarResponse, type JarScriptsResult } from './jar-adapter';
-import { createJarTransport, JarStillRunningError, normalizeJarBase, type JarRoute } from './transport';
+import { createJarTransport, JarStillRunningError, NO_LORE_TEXT, normalizeJarBase, type JarRoute } from './transport';
 import { characterIdOf, loreTrigger, mergeEarlierCapture, toLorebooks, type JarLorebookAction, type JarLorebooksResult } from './lorebook-adapter';
 import { assertLinkedConversation, isChatId, toConversations, toHistory } from './conversation-adapter';
 import { characterPageUrl, parseJanitorLink } from './janitor-link';
@@ -9,7 +9,7 @@ import { createLinkIndex } from './link-index';
 import { registerUuidHost } from './uuid-host';
 import { createJanitorDirect } from './janitor-direct';
 import { createScriptHost } from './script-host';
-import { createRebuildStore, parseRebuiltEntries, promptMessages, replyText, withSavedRebuild } from './lumiverse-rebuild';
+import { createRebuildStore, lacksLoreText, parseRebuiltEntries, promptMessages, replyText, withSavedRebuild } from './lumiverse-rebuild';
 import { hasScriptMacro, toScripts, withoutScriptMacros, withScriptMacro } from './script-source';
 import { createMyScripts } from './my-scripts';
 
@@ -299,8 +299,14 @@ export function setupJarBackend(api: SpindleAPI): () => void {
             const granted = await api.permissions.getGranted();
             if (!current()) return;
             if (!granted.includes('generation')) throw new Error('Allow Generation for JAR Bridge to rebuild with your Lumiverse AI.');
-            const messages = promptMessages(await get({ kind: 'rebuild-prompt', recordId: target }));
+            let messages = promptMessages(await get({ kind: 'rebuild-prompt', recordId: target }));
             if (!current()) return;
+            // JAR's separator can strip everything (advanced or script lorebooks, or
+            // lore it mistook for the card). Then the AI gets JAR's full captured
+            // prompt and picks the lorebook entries out itself, as JAR does.
+            if (lacksLoreText(messages)) messages = promptMessages(await get({ kind: 'rebuild-prompt', recordId: target, fromRaw: true }));
+            if (!current()) return;
+            if (lacksLoreText(messages)) throw new Error(NO_LORE_TEXT);
             if (!await hasJarAccess(api, userId)) throw new Error('JAR Bridge can no longer verify access for your Lumiverse account.');
             if (!current()) return;
             const reply = replyText(await api.generate.quiet({ type: 'quiet', messages, parameters: { temperature: 0.2 }, userId, signal: job.abort.signal }));

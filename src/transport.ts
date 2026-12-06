@@ -21,9 +21,9 @@ export function normalizeJarBase(value?: string): string {
 
 export type JarRoute = { kind: 'version' } | { kind: 'captures' } | { kind: 'card'; recordId: string } | { kind: 'history'; chatId: string }
   | { kind: 'inspect'; sourceUrl: string } | { kind: 'link-chat'; sourceUrl: string }
-  | { kind: 'capture'; recordId: string; force: boolean; trigger?: JarLoreTrigger } | { kind: 'rebuild'; recordId: string }
+  | { kind: 'capture'; recordId: string; force: boolean; trigger?: JarLoreTrigger } | { kind: 'rebuild'; recordId: string; fromRaw?: boolean }
   /** The exact prompt JAR's rebuild would send, without calling JAR's LLM. */
-  | { kind: 'rebuild-prompt'; recordId: string }
+  | { kind: 'rebuild-prompt'; recordId: string; fromRaw?: boolean }
   | { kind: 'delete'; recordId: string };
 export interface JarTransportOptions { current: () => boolean }
 
@@ -34,6 +34,8 @@ export interface JarTransportOptions { current: () => boolean }
 export class JarStillRunningError extends Error {
   constructor() { super('JAR is still working on this lorebook.'); this.name = 'JarStillRunningError'; }
 }
+/** JAR's capture had no closed-lorebook text, even in its full captured prompt. */
+export const NO_LORE_TEXT = 'JAR’s capture has no closed-lorebook text to rebuild. The trigger message probably matched none of its keywords. Capture the closed lorebook again and add names, places or other words from the character to the trigger, then rebuild. If that keeps happening, update JAR.';
 const LLM_SETTINGS_HELP = 'Check the extraction LLM in JAR’s ⚙ Settings (address, API key and model), then try again, or use Rebuild with Lumiverse’s AI instead.';
 
 const JSON_CONTENT_TYPE = /\bapplication\/(?:[\w.-]+\+)?json\b/i;
@@ -71,7 +73,7 @@ function knownJarError(response: Record<string, unknown>, route: JarRoute): stri
     if (/\bLLM\s+is\s+not\s+configured\b/i.test(detail)) return `JAR has no extraction LLM set up. ${LLM_SETTINGS_HELP}`;
     if (/\bExtraction\s+LLM\s+HTTP\s+(?:401|403)\b/i.test(detail)) return `JAR’s extraction LLM rejected its API key. ${LLM_SETTINGS_HELP}`;
     if (/\bExtraction\s+LLM\b|\bparse\s+JSON\s+from\s+the\s+model\b|\bmodel\s+produced\s+no\s+entries\b/i.test(detail)) return `JAR’s extraction LLM did not return a usable lorebook. Try again, or choose a different model. ${LLM_SETTINGS_HELP}`;
-    if (/\bno\s+lorebook\s+text\b/i.test(detail)) return 'JAR found no closed-lorebook text in its capture. Capture the closed lorebook again, then rebuild.';
+    if (/\bno\s+lorebook\s+text\b/i.test(detail)) return NO_LORE_TEXT;
   }
   if (route.kind === 'rebuild-prompt' && /^not found$/i.test(detail.trim())) return 'JAR has no capture for this character yet. Capture the closed lorebook, then rebuild.';
   if (/^this conversation has no messages[.!]?$/i.test(detail.trim())) {
@@ -98,7 +100,7 @@ function connectionError(error: unknown): string {
 /** Native cors follows redirects. This bridge trusts the user's local JAR service. */
 export function createJarTransport(api: Pick<SpindleAPI, 'permissions' | 'cors'>, baseUrl: string, options: JarTransportOptions) {
   const base = normalizeJarBase(baseUrl);
-  return async (route: JarRoute): Promise<unknown> => {
+  const request = async (route: JarRoute): Promise<unknown> => {
     if (!options.current()) throw new Error('Request cancelled.');
     const granted = await api.permissions.getGranted();
     if (!options.current()) throw new Error('Request cancelled.');
@@ -109,8 +111,8 @@ export function createJarTransport(api: Pick<SpindleAPI, 'permissions' | 'cors'>
     else if ((route.kind === 'card' || route.kind === 'delete') && isRecordId(route.recordId)) path = `/api/captures/${encodeURIComponent(route.recordId)}`;
     else if (route.kind === 'history' && isChatId(route.chatId)) { path = '/api/chat-export'; body = JSON.stringify({ chat: route.chatId }); }
     else if (route.kind === 'capture' && isRecordId(route.recordId)) { path = '/api/capture'; body = JSON.stringify({ id: route.recordId, ...(route.force === true ? { force: true } : {}), ...(route.trigger ? { trigger: { ...route.trigger, custom: !!route.trigger.customText } } : {}) }); }
-    else if (route.kind === 'rebuild' && isRecordId(route.recordId)) { path = '/api/extract'; body = JSON.stringify({ id: route.recordId }); }
-    else if (route.kind === 'rebuild-prompt' && isRecordId(route.recordId)) { path = '/api/extract-preview'; body = JSON.stringify({ id: route.recordId }); }
+    else if (route.kind === 'rebuild' && isRecordId(route.recordId)) { path = '/api/extract'; body = JSON.stringify({ id: route.recordId, ...(route.fromRaw ? { fromRaw: true } : {}) }); }
+    else if (route.kind === 'rebuild-prompt' && isRecordId(route.recordId)) { path = '/api/extract-preview'; body = JSON.stringify({ id: route.recordId, ...(route.fromRaw ? { fromRaw: true } : {}) }); }
     else if (route.kind === 'inspect' || route.kind === 'link-chat') {
       const link = parseJanitorLink(route.sourceUrl);
       if (route.kind === 'inspect' && link.kind === 'character') { path = '/api/inspect'; body = JSON.stringify({ url: link.sourceUrl }); }
@@ -134,7 +136,11 @@ export function createJarTransport(api: Pick<SpindleAPI, 'permissions' | 'cors'>
     if (!latestGranted.includes('cors_proxy')) throw new Error('Local JAR connection permission was removed.');
     const response = object(result);
     if (response.status === 404 && route.kind === 'card') throw new Error('This character is no longer in JAR. Refresh the list.');
-    if (typeof response.status !== 'number' || response.status < 200 || response.status > 299) throw new Error(knownJarError(response, route) || (route.kind === 'history'
+    const known = typeof response.status === 'number' && (response.status < 200 || response.status > 299) ? knownJarError(response, route) : undefined;
+    // JAR's separator can strip all the closed lore (advanced or script lorebooks).
+    // Its full captured prompt still holds it, and JAR's LLM can pick it out.
+    if (known === NO_LORE_TEXT && route.kind === 'rebuild' && !route.fromRaw) return request({ ...route, fromRaw: true });
+    if (typeof response.status !== 'number' || response.status < 200 || response.status > 299) throw new Error(known || (route.kind === 'history'
       ? `JAR could not load this conversation through the connection. ${HISTORY_FILE_HELP}`
       : route.kind === 'inspect' || route.kind === 'link-chat'
         ? `JAR could not load this link. Check that JAR is running and its browser is signed into JanitorAI, then try again.${route.kind === 'link-chat' ? ` ${HISTORY_FILE_HELP}` : ''}`
@@ -152,4 +158,5 @@ export function createJarTransport(api: Pick<SpindleAPI, 'permissions' | 'cors'>
     try { return JSON.parse(response.body); }
     catch { throw new Error('JAR returned unreadable data. Check JAR and try again.'); }
   };
+  return request;
 }

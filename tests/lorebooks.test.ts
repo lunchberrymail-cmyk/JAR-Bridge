@@ -74,6 +74,14 @@ describe('JAR lorebook transport', () => {
       ['http://127.0.0.1:4577/api/capture', 'POST', '{"id":"123-abc"}'], ['http://127.0.0.1:4577/api/capture', 'POST', '{"id":"123-abc","force":true}'], ['http://127.0.0.1:4577/api/extract', 'POST', '{"id":"123-abc"}']]);
     await expect(get({ kind: 'rebuild', recordId: '../settings' })).rejects.toThrow('Invalid');
   });
+  test('JAR’s rebuild retries from the full captured prompt when JAR separated no lore', async () => {
+    const bodies: string[] = [];
+    const get = createJarTransport({ permissions: { getGranted: async () => ['cors_proxy'] }, cors: async (_url: string, request: any) => { bodies.push(request.body); return bodies.length === 1 ? response({ error: 'No lorebook text to extract from.' }, 500) : response({ ok: true }); } } as any, 'http://localhost', { current: () => true });
+    expect(await get({ kind: 'rebuild', recordId: '123-abc' })).toEqual({ ok: true });
+    expect(bodies).toEqual(['{"id":"123-abc"}', '{"id":"123-abc","fromRaw":true}']);
+    const never = createJarTransport({ permissions: { getGranted: async () => ['cors_proxy'] }, cors: async () => response({ error: 'No lorebook text to extract from.' }, 500) } as any, 'http://localhost', { current: () => true });
+    await expect(never({ kind: 'rebuild', recordId: '123-abc' })).rejects.toThrow('add names, places');
+  });
   test('a proxy timeout on capture or rebuild means JAR is still running; other routes keep the error', async () => {
     const api: any = { permissions: { getGranted: async () => ['cors_proxy'] }, cors: async () => { throw new Error('Request timed out after 30000ms PRIVATE'); } };
     const get = createJarTransport(api, 'http://localhost', { current: () => true });

@@ -1,7 +1,7 @@
 import { withHostUuid } from './host-uuid-fixture';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { JSDOM } from 'jsdom';
-import { parseRebuiltEntries, promptMessages, replyText, withSavedRebuild, type SavedRebuild } from '../src/lumiverse-rebuild';
+import { lacksLoreText, parseRebuiltEntries, promptMessages, replyText, withSavedRebuild, type SavedRebuild } from '../src/lumiverse-rebuild';
 import { toLorebooks } from '../src/lorebook-adapter';
 import { setupJarBackend } from '../src/backend';
 import { createLorebooks } from '../src/lorebooks-ui';
@@ -35,7 +35,10 @@ describe('reading the AI reply like JAR does', () => {
     expect(promptMessages({ messages: [{ role: 'system', content: 'S' }, { role: 'user', content: 'U' }] })).toEqual([{ role: 'system', content: 'S' }, { role: 'user', content: 'U' }]);
     expect(() => promptMessages({ messages: [{ role: 'tool', content: 'x' }] })).toThrow('unexpected rebuild prompt');
     expect(() => promptMessages({})).toThrow('unexpected rebuild prompt');
-    expect(() => promptMessages({ messages: [{ role: 'system', content: 'S' }] })).toThrow('no closed-lorebook text');
+    expect(lacksLoreText(promptMessages({ messages: [{ role: 'system', content: 'S' }] }))).toBe(true);
+    expect(lacksLoreText([{ role: 'user', content: 'CONTEXT — card:\n\nOrthea\n\n---\n\nRaw lorebook text to convert into entries:\n\n' }])).toBe(true);
+    expect(lacksLoreText([{ role: 'user', content: 'CONTEXT — card:\n\nOrthea\n\n---\n\nRaw lorebook text to convert into entries:\n\nVenderholm is a city.' }])).toBe(false);
+    expect(lacksLoreText([{ role: 'user', content: 'CLOSED LORE TEXT' }])).toBe(false);
     expect(() => promptMessages({ messages: [{ role: 'user', content: 'x'.repeat(2_000_001) }] })).toThrow('too large');
   });
 });
@@ -104,6 +107,26 @@ describe('rebuilding through the backend', () => {
     f.send({ id: 'r2', command: 'lorebooks', recordId: '123-abc' });
     expect((await f.result('r2')).result.books.some((b: any) => b.kind === 'rebuilt')).toBe(true);
     expect(f.generations).toHaveLength(1);
+  });
+
+  test('when JAR separated no lore, the AI gets JAR’s full captured prompt instead', async () => {
+    const json = (body: unknown) => ({ status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const empty = { messages: [{ role: 'system', content: 'Rebuild rules' }, { role: 'user', content: 'Raw lorebook text to convert into entries:\n\n' }] };
+    const raw = { messages: [{ role: 'system', content: 'Isolate rules' }, { role: 'user', content: 'Full assembled system prompt — isolate the lorebook entries from it:\n\nVenderholm is a city.' }] };
+    let previews = 0;
+    const f = backend({ preview: () => json(++previews === 1 ? empty : raw) });
+    f.send({ id: 'e1', command: 'rebuild-lumiverse', recordId: '123-abc' });
+    expect((await f.result('e1')).error).toBeUndefined();
+    expect(previews).toBe(2);
+    expect(f.generations[0].messages).toEqual(raw.messages);
+  });
+
+  test('says so plainly when even the full prompt has no lore', async () => {
+    const json = (body: unknown) => ({ status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const f = backend({ preview: () => json({ messages: [{ role: 'system', content: 'S' }, { role: 'user', content: 'Raw lorebook text to convert into entries:' }] }) });
+    f.send({ id: 'e2', command: 'rebuild-lumiverse', recordId: '123-abc' });
+    expect((await f.result('e2')).error).toContain('add names, places');
+    expect(f.generations).toEqual([]);
   });
 
   test('needs the Generation permission and sends nothing without it', async () => {
