@@ -40,6 +40,16 @@ describe('JAR lorebook adapter', () => {
     const result = toLorebooks({ id: '123-abc', meta: { allow_proxy: false }, payload: null, publicLorebooks: [{ title: 'Closed', accessible: false }] });
     expect(result).toMatchObject({ allowProxy: false, captured: false, capturedAt: 0, rebuiltAt: 0, closedTitles: ['Closed'], books: [] });
   });
+  test('tells whether the trigger message unlocked anything, without returning the prompts', () => {
+    const prompt = (system: string) => ({ messages: [{ role: 'system', content: system }, { role: 'user', content: 'hi' }] });
+    const fired = toLorebooks(record({ probePayload: prompt('CARD PRIVATE'), payload: prompt('CARD PRIVATE\n[Venderholm lore]') }));
+    expect(fired.loreFired).toBe(true);
+    const nothing = toLorebooks(record({ probePayload: prompt('CARD PRIVATE'), payload: prompt('CARD PRIVATE ') }));
+    expect(nothing.loreFired).toBe(false);
+    expect(JSON.stringify([fired, nothing])).not.toContain('PRIVATE');
+    expect(toLorebooks(record()).loreFired).toBeUndefined();
+    expect(toLorebooks(record({ payload: null, probePayload: prompt('x') })).loreFired).toBeUndefined();
+  });
   test('native payload carries only name, description and entries', () => {
     expect(Object.keys(nativeLorebook(toLorebooks(record()).books[0]))).toEqual(['name', 'description', 'entries']);
   });
@@ -81,6 +91,10 @@ describe('JAR lorebook transport', () => {
     expect(bodies).toEqual(['{"id":"123-abc"}', '{"id":"123-abc","fromRaw":true}']);
     const never = createJarTransport({ permissions: { getGranted: async () => ['cors_proxy'] }, cors: async () => response({ error: 'No lorebook text to extract from.' }, 500) } as any, 'http://localhost', { current: () => true });
     await expect(never({ kind: 'rebuild', recordId: '123-abc' })).rejects.toThrow('add names, places');
+    // From the full prompt, "no entries" means the capture held no closed lore.
+    let call = 0;
+    const empty = createJarTransport({ permissions: { getGranted: async () => ['cors_proxy'] }, cors: async () => response({ error: ++call === 1 ? 'No lorebook text to extract from.' : 'The model produced no entries.' }, 500) } as any, 'http://localhost', { current: () => true });
+    await expect(empty({ kind: 'rebuild', recordId: '123-abc' })).rejects.toThrow('add names, places');
   });
   test('a proxy timeout on capture or rebuild means JAR is still running; other routes keep the error', async () => {
     const api: any = { permissions: { getGranted: async () => ['cors_proxy'] }, cors: async () => { throw new Error('Request timed out after 30000ms PRIVATE'); } };
@@ -124,6 +138,11 @@ describe('JAR lorebook backend commands', () => {
     expect(Object.keys(sent.trigger).sort()).toEqual(['card', 'custom', 'customText', 'greetings', 'lorebookNames', 'savedDefault', 'scenario', 'siteDescription']);
     expect(sent.trigger).toMatchObject({ custom: true, card: true, scenario: false, siteDescription: true });
     expect(sent.trigger.customText.startsWith('Thornwood x')).toBe(true); expect(sent.trigger.customText).toHaveLength(20_000);
+  });
+  test('capturing again always runs the new trigger, even if the panel thought nothing was captured', async () => {
+    const f = fixture({ cors: async url => url.endsWith('/api/capture') ? response({}) : response(record()) });
+    f.send({ id: 't3', command: 'capture-lorebook', recordId: '123-abc', trigger: { customText: 'Thornwood' } }); await wait(); await wait();
+    expect(JSON.parse(f.calls.find(call => call.url.endsWith('/api/capture'))!.options.body).force).toBe(true);
   });
   test('capture with no trigger source and no words is refused before calling JAR', async () => {
     const f = fixture({ cors: async url => url.endsWith('/api/capture') ? response({}) : response(record()) });

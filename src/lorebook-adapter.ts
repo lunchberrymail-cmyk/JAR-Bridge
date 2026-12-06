@@ -22,6 +22,11 @@ export interface JarLorebooksResult {
   /** Titles of linked books JAR could not download (closed or removed). */
   closedTitles: string[];
   books: JarLorebook[];
+  /**
+   * False when the trigger message changed nothing in the captured prompt, so no
+   * keyword-triggered closed entry fired. Unknown (absent) without JAR's probe.
+   */
+  loreFired?: boolean;
   /** Set when capture data comes from an earlier JAR record of the same character. */
   earlierRecordAt?: number;
   /** The earlier JAR record holding that capture (and any definition it recovered). */
@@ -79,6 +84,14 @@ export function worldInfoEntries(value: unknown): Record<string, unknown>[] {
   });
 }
 
+/** The system prompt of a captured JanitorAI request, read as JAR reads it. */
+function systemPrompt(payload: unknown): string | undefined {
+  const messages = object(payload).messages;
+  if (!Array.isArray(messages)) return undefined;
+  const system = messages.map(object).find(message => message.role === 'system');
+  return typeof system?.content === 'string' ? system.content : undefined;
+}
+
 /** Read only lorebook state from a JAR record; captured prompts never leave the backend. */
 export function toLorebooks(recordValue: unknown): JarLorebooksResult {
   const record = object(recordValue);
@@ -108,10 +121,14 @@ export function toLorebooks(recordValue: unknown): JarLorebooksResult {
       entries: rebuiltEntries, model: text(rebuilt.reconstructedModel, 120), rebuiltAt });
   }
   const payload = record.payload;
+  const captured = !!payload && typeof payload === 'object' && Object.keys(payload).length > 0;
+  // JAR sends "." first, then the trigger message. Triggered entries only show up
+  // in the second prompt; if both prompts match, the trigger unlocked nothing.
+  const triggered = captured ? systemPrompt(payload) : undefined, probe = captured ? systemPrompt(record.probePayload) : undefined;
   return {
     recordId: record.id, characterName: text(record.characterName, MAX_TITLE),
     allowProxy: meta.allow_proxy !== false,
-    captured: !!payload && typeof payload === 'object' && Object.keys(payload).length > 0,
+    captured, ...(triggered !== undefined && probe !== undefined ? { loreFired: triggered.trim() !== probe.trim() } : {}),
     capturedAt: stamp(record.capturedAt), rebuiltAt, closedTitles, books, ...(scripts.length ? { scripts } : {}),
   };
 }
@@ -128,7 +145,8 @@ export function characterIdOf(recordValue: unknown): string {
  * capture state and rebuilt book from the earlier record.
  */
 export function mergeEarlierCapture(fresh: JarLorebooksResult, earlier: JarLorebooksResult, earlierAt: number): JarLorebooksResult {
-  return { ...fresh, captured: earlier.captured, capturedAt: earlier.capturedAt, rebuiltAt: earlier.rebuiltAt,
+  const { loreFired: _fresh, ...rest } = fresh;
+  return { ...rest, captured: earlier.captured, ...(earlier.loreFired !== undefined ? { loreFired: earlier.loreFired } : {}), capturedAt: earlier.capturedAt, rebuiltAt: earlier.rebuiltAt,
     books: [...fresh.books.filter(book => book.kind === 'public'), ...earlier.books.filter(book => book.kind === 'rebuilt')], earlierRecordAt: earlierAt, earlierRecordId: earlier.recordId };
 }
 
