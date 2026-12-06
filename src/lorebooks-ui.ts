@@ -495,10 +495,13 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
           waitText.textContent = `JAR is still ${verb}… ${Math.round((Date.now() - started) / 1000)} s`;
           await sleep(options.pollMs ?? POLL_MS);
           if (disposed || token !== generation || stopWaiting) break;
-          try { data = await options.client.request('lorebooks', options.getBaseUrl(), id) as JarLorebooksResult; misses = 0; }
+          try { data = await options.client.request('lorebooks', options.getBaseUrl(), id, undefined, undefined, action === 'capture' ? { idleCheck: true } : undefined) as JarLorebooksResult; misses = 0; }
           catch (error) { if (isAbort(error)) { if (stopWaiting) break; throw error; } if (++misses >= 3) throw error; continue; }
           if (disposed || token !== generation) return;
           if (finished(data)) break;
+          // JAR's own error never arrives once Lumiverse's connection has closed. A free
+          // browser with no new capture means the capture stopped without saving.
+          if (action === 'capture' && data.jarIdle === true) { message('JAR stopped without saving a capture, so this capture failed. JanitorAI may not have answered in JAR’s temporary chat. Check that JAR is signed in to JanitorAI and that its console shows no error, then try again.', 'error'); data = before; return; }
         }
         if (stopWaiting) { message('Stopped waiting. JAR may still finish; choose Check JAR for lorebooks later.', 'warning'); data = undefined; return; }
       }

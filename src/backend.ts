@@ -274,9 +274,15 @@ export function setupJarBackend(api: SpindleAPI): () => void {
             const view = await readJar();
             return { ...view, lorebooks: withSavedRebuild(view.lorebooks, await rebuilds.load(view.target)) };
           };
+          // Checked before the record is read: a capture saves before JAR frees its browser.
+          let jarIdle: boolean | undefined;
+          if (command === 'lorebooks' && request.idleCheck === true) {
+            try { jarIdle = object(await get({ kind: 'status' })).ready === true; } catch { jarIdle = undefined; }
+            if (!current()) return;
+          }
           const { lorebooks: before, target } = await read();
           if (!current()) return;
-          if (command === 'lorebooks') result = before;
+          if (command === 'lorebooks') result = jarIdle === undefined ? before : { ...before, jarIdle };
           else if (command === 'rebuild-lumiverse') {
             // JAR prepares the same prompt its own rebuild would send; the user's
             // Lumiverse connection answers it instead of JAR's extraction LLM.

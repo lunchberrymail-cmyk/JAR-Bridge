@@ -66,6 +66,8 @@ export interface JarRequest {
   recordIds?: string[];
   /** A pasted JanitorAI login, sent once to be checked and stored; never returned. */
   token?: string;
+  /** Lorebooks only: also report whether JAR has finished its browser work. */
+  idleCheck?: boolean;
 }
 export interface JarResponse {
   type: 'jar_bridge:response'; id: string; command: Exclude<JarCommand, 'cancel'>;

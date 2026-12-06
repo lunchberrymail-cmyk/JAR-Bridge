@@ -19,7 +19,7 @@ export function normalizeJarBase(value?: string): string {
   return `http://${hostname}:${port}`;
 }
 
-export type JarRoute = { kind: 'version' } | { kind: 'captures' } | { kind: 'card'; recordId: string } | { kind: 'history'; chatId: string }
+export type JarRoute = { kind: 'version' } | { kind: 'status' } | { kind: 'captures' } | { kind: 'card'; recordId: string } | { kind: 'history'; chatId: string }
   | { kind: 'inspect'; sourceUrl: string } | { kind: 'link-chat'; sourceUrl: string }
   | { kind: 'capture'; recordId: string; force: boolean; trigger?: JarLoreTrigger } | { kind: 'rebuild'; recordId: string; fromRaw?: boolean }
   /** The exact prompt JAR's rebuild would send, without calling JAR's LLM. */
@@ -108,6 +108,8 @@ export function createJarTransport(api: Pick<SpindleAPI, 'permissions' | 'cors'>
     if (!granted.includes('cors_proxy')) throw new Error('Allow Local JAR connection in this extension’s permissions, then try again.');
     let path: string; let body: string | undefined;
     if (route.kind === 'version') path = '/api/version';
+    // JAR answers ready:false at once while its browser is busy with a capture.
+    else if (route.kind === 'status') path = '/api/status';
     else if (route.kind === 'captures') path = '/api/captures';
     else if ((route.kind === 'card' || route.kind === 'delete') && isRecordId(route.recordId)) path = `/api/captures/${encodeURIComponent(route.recordId)}`;
     else if (route.kind === 'history' && isChatId(route.chatId)) { path = '/api/chat-export'; body = JSON.stringify({ chat: route.chatId }); }

@@ -27,6 +27,8 @@ export interface JarLorebooksResult {
    * keyword-triggered closed entry fired. Unknown (absent) without JAR's probe.
    */
   loreFired?: boolean;
+  /** Asked for while waiting on a capture: JAR's browser is free again. */
+  jarIdle?: boolean;
   /** Set when capture data comes from an earlier JAR record of the same character. */
   earlierRecordAt?: number;
   /** The earlier JAR record holding that capture (and any definition it recovered). */
