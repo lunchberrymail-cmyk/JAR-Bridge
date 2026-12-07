@@ -23,6 +23,59 @@ export interface SavedExtraction { schemaVersion: 1; characterId: string; extrac
 
 const text = (value: unknown, limit: number) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 
+/*
+ * The site mixes script text into lore entries: a running script's behaviour lines
+ * show up as entries or padded onto real ones, a script's personality append comes
+ * back as a keyword-less entry, and one entry repeats with different padding. Those
+ * are dropped or trimmed, and repeated sentences are kept once.
+ */
+const MIN_SENTENCE = 20;
+const SCRIPT_SHARE = 0.7;
+const flat = (value: string) => value.replace(/\\[nrt]/g, ' ').replace(/\\(['"`])/g, '$1').replace(/[‘’]/g, "'")
+  .replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
+const bare = (value: string) => flat(value).replace(/[.,;!?…]+$/, '');
+const sentences = (value: string) => value.split(/(?<=[.!?…]["'”’)\]]*)\s+(?=\S)/).map(part => part.trim()).filter(Boolean);
+const clauses = (value: string) => value.split(/(?<=[.!?…;,])\s+/).map(part => part.trim()).filter(Boolean);
+
+/** Entries without text already in the card or in a script the bridge runs, nor repeats. */
+export function cleanEntries<T extends Record<string, unknown>>(entries: T[], knownTexts: unknown[]): T[] {
+  const known = flat(knownTexts.filter(value => typeof value === 'string').join('\n'));
+  const isKnown = (part: string, min: number) => { const value = bare(part); return value.length >= min && !!known && known.includes(value); };
+  const trimmed = entries.map((entry, index) => {
+    const content = String(entry.content || '');
+    const keyless = !entry.constant && !(Array.isArray(entry.key) && entry.key.length);
+    if (keyless && /^<\/[^>]{1,80}>/.test(content)) return undefined;
+    const parts = clauses(content);
+    const total = parts.reduce((sum, part) => sum + part.length, 0);
+    const fromScripts = parts.filter(part => isKnown(part, 12)).reduce((sum, part) => sum + part.length, 0);
+    if (total && fromScripts / total >= SCRIPT_SHARE) return undefined;
+    const all = sentences(content);
+    return { index, total: all.length, parts: all.filter(part => !isKnown(part, MIN_SENTENCE)) };
+  }).filter((item): item is { index: number; total: number; parts: string[] } => !!item);
+  // The shortest copy of a padded entry is its plain text, so it claims its sentences first.
+  const seen = new Set<string>();
+  const kept = new Map<number, string>();
+  for (const item of [...trimmed].sort((a, b) => a.parts.join(' ').length - b.parts.join(' ').length || a.index - b.index)) {
+    const fresh = item.parts.filter(part => { const value = bare(part); return value.length < MIN_SENTENCE || !seen.has(value); });
+    for (const part of fresh) seen.add(bare(part));
+    const content = fresh.join(' ').trim();
+    // What is left of a trimmed entry is kept only if it still says something.
+    if (content && (fresh.length === item.total || content.length >= 15)) kept.set(item.index, content);
+  }
+  return entries.flatMap((entry, index) => kept.has(index) ? [{ ...entry, content: kept.get(index) as string }] : []);
+}
+
+/** Books with only the entries {@link cleanEntries} keeps, renumbered. */
+function cleanBooks(books: ExtractedBook[], knownTexts: unknown[]): ExtractedBook[] {
+  const tagged = books.flatMap((book, bookIndex) => book.entries.map(entry => ({ ...entry, __book: bookIndex })));
+  const clean = cleanEntries(tagged, knownTexts);
+  return books.flatMap((book, bookIndex) => {
+    const entries = clean.filter(entry => entry.__book === bookIndex)
+      .map(({ __book: _book, ...entry }, uid) => ({ ...entry, uid, displayIndex: uid }));
+    return entries.length ? [{ ...book, entries }] : [];
+  });
+}
+
 async function call(api: Pick<SpindleAPI, 'cors'>, path: string, body?: unknown): Promise<Record<string, unknown>> {
   let response: Record<string, unknown>;
   try {
@@ -89,7 +142,10 @@ export function toExtraction(result: Record<string, unknown>, characterId: strin
     if (scripts.length >= MAX_SCRIPTS) break;
   }
   const name = text(result.display_title, 500) || text(result.name, 500);
-  return { schemaVersion: 1, characterId: characterId.toLowerCase(), extractedAt, ...(name ? { name } : {}), books: [...books.values()], scripts };
+  const greetings = Array.isArray(result.alternate_greetings) ? result.alternate_greetings : [];
+  const card = [result.personality, result.scenario, result.first_message, ...greetings, result.example_dialogs, result.system_prompt, result.post_history_instructions];
+  return { schemaVersion: 1, characterId: characterId.toLowerCase(), extractedAt, ...(name ? { name } : {}),
+    books: cleanBooks([...books.values()], [...card, ...scripts.map(script => script.source)]), scripts };
 }
 
 /** Kept per JanitorAI character, so every JAR record of it shows the result. */
@@ -108,7 +164,9 @@ export function createExtractionStore(api: Pick<SpindleAPI, 'storage'>) {
         const scripts = (Array.isArray(stored.scripts) ? stored.scripts : []).map(object).flatMap(script => typeof script.source === 'string' && script.source.length <= MAX_SCRIPT_SOURCE
           ? [{ id: text(script.id, 120), title: text(script.title, 200) || 'Untitled script', source: script.source }] : []).slice(0, MAX_SCRIPTS);
         const name = text(stored.name, 500);
-        return { schemaVersion: 1, characterId: characterId.toLowerCase(), extractedAt: stored.extractedAt, ...(name ? { name } : {}), books, scripts };
+        // Extractions saved before the cleanup get it here, against their scripts.
+        return { schemaVersion: 1, characterId: characterId.toLowerCase(), extractedAt: stored.extractedAt, ...(name ? { name } : {}),
+          books: cleanBooks(books, scripts.map(script => script.source)), scripts };
       } catch { return undefined; }
     },
     async save(extraction: SavedExtraction) {

@@ -57,6 +57,35 @@ describe('turning the site’s result into books and scripts', () => {
     const view = withExtraction(toLorebooks(record), toExtraction(SITE_RESULT, CHARACTER, 500));
     expect(view.books.filter(book => book.kind === 'rebuilt').map(book => book.entries[0].content)).toEqual(['JAR rebuild']);
   });
+
+  test('drops script text, script appends and padded repeats from the entries', () => {
+    // Shaped like a real character whose entries came back mixed with its Colorado script.
+    const core = 'Silverridge is a prestigious university nestled in the Colorado Rockies. The tuition is astronomical and the students are the next elite.';
+    const paper = 'The Silverline is the university’s influential paper. A front-page feature can make a career.';
+    const tips = 'The character encourages {{user}} to drink water, rest often, and use sunscreen at high altitude.';
+    const roads = 'The character checks road and weather conditions before long mountain drives.';
+    const result = {
+      character_id: CHARACTER, display_title: 'Kieran', name: 'Kieran', personality: '<Kieran> A legacy student. </{{char}}>',
+      lore_entries: [
+        { _lorebook_id: 'uni', _lorebook_title: 'Silverridge University', comment: 'Tips', content: `${tips} ${roads}`, keywords: ['water'] },
+        { _lorebook_id: 'npcs', _lorebook_title: 'NPCs', comment: 'Silverridge', content: `${core} ${roads} ${paper}`, keywords: ['Silverridge'] },
+        { _lorebook_id: 'npcs', _lorebook_title: 'NPCs', comment: 'Silverridge', content: core, keywords: ['Silverridge'] },
+        { _lorebook_id: 'npcs', _lorebook_title: 'NPCs', comment: 'Silverridge', content: `${core} ${tips}`, keywords: ['Silverridge'] },
+        { _lorebook_id: 'npcs', _lorebook_title: 'NPCs', comment: 'Append', content: '</Kieran>, aware of the social hierarchy, keeps his guard up.', keywords: [] },
+        { _lorebook_id: 'uni', _lorebook_title: 'Silverridge University', comment: 'Paper', content: paper, keywords: ['Silverline'] },
+        { _lorebook_id: 'uni', _lorebook_title: 'Silverridge University', comment: 'Rule', content: 'Always on.', constant: true },
+      ],
+      scripts: [{ id: 'colorado', title: 'Colorado', type: 'advanced', status: 'direct_code',
+        js_source: `const lines = ['${tips.replace(/'/g, "\\'")}', '${roads}'];\ncontext.character.personality += lines.join(' ');` }],
+    };
+    const saved = toExtraction(result, CHARACTER, 500);
+    expect(saved.books.map(book => [book.title, book.entries.map(entry => entry.content)])).toEqual([
+      ['Silverridge University', [paper, 'Always on.']],
+      ['NPCs', [core]],
+    ]);
+    expect(saved.books[1].entries[0]).toMatchObject({ uid: 0, displayIndex: 0, key: ['Silverridge'] });
+    expect(saved.scripts.map(script => script.id)).toEqual(['colorado']);
+  });
 });
 
 describe('talking to the site', () => {
