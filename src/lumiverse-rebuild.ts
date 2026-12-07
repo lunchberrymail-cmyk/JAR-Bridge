@@ -99,6 +99,19 @@ export function replyText(value: unknown): { text: string; model: string } {
 }
 
 /**
+ * The connection the rebuild runs on. Lumiverse's quiet generation without an id
+ * only finds a connection marked default, so the panel sends the user's active
+ * one; otherwise the default, then the first connection the user has.
+ */
+export async function rebuildConnection(api: Pick<SpindleAPI, 'connections'>, userId: string, requested: unknown): Promise<string> {
+  const list = await api.connections.list(userId);
+  if (typeof requested === 'string' && list.some(connection => connection.id === requested)) return requested;
+  const chosen = list.find(connection => connection.is_default) ?? list[0];
+  if (!chosen) throw new Error('Add an AI connection in Lumiverse first, then rebuild.');
+  return chosen.id;
+}
+
+/**
  * Lumiverse rebuilds, kept per JAR record: JAR has no way to store a rebuild made
  * elsewhere. A newer capture in JAR makes a saved rebuild out of date.
  */

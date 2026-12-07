@@ -18,6 +18,8 @@ export interface LorebookOptions {
   /** Lorebook work shares the importer's single JAR request slot. */
   onBusy: (busy: boolean) => void;
   pollMs?: number;
+  /** The AI connection the user chats with, for Rebuild with Lumiverse's AI. */
+  getConnectionId?: () => string | undefined;
   /** A capture for a hidden-definition character finished; the card can be read again. */
   onHiddenCardCaptured?: (recordId: string) => void;
   /** Import the previewed card when it can be; the importer then calls setCharacter. */
@@ -174,6 +176,10 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
     label.append(input, el('span', '', sourceLabels[source])); sources.append(label); sourceInputs[source] = input;
   }
   trigger.append(wordsLabel, sources);
+  function connectionExtra() {
+    const connectionId = options.getConnectionId?.();
+    return connectionId ? { connectionId } : undefined;
+  }
   function triggerChoice(): JarLoreTrigger {
     const choice = { ...defaultLoreTrigger, customText: words.value.trim() };
     for (const source of loreTriggerSources) choice[source] = sourceInputs[source].checked;
@@ -483,7 +489,7 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
       : next.rebuiltAt > before.rebuiltAt;
     try {
       const reply = await options.client.request(action === 'capture' ? 'capture-lorebook' : action === 'rebuild' ? 'rebuild-lorebook' : 'rebuild-lumiverse', options.getBaseUrl(), id, undefined, undefined,
-        action === 'capture' ? { ...(before.captured ? { force: true } : {}), trigger: triggerChoice() } : undefined) as JarLorebookAction;
+        action === 'capture' ? { ...(before.captured ? { force: true } : {}), trigger: triggerChoice() } : action === 'rebuild-lumiverse' ? connectionExtra() : undefined) as JarLorebookAction;
       if (disposed || token !== generation) return;
       data = reply.lorebooks;
       if (reply.state === 'running' && !finished(data)) {

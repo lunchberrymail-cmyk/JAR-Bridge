@@ -68,6 +68,8 @@ export interface JarRequest {
   token?: string;
   /** Lorebooks only: also report whether JAR has finished its browser work. */
   idleCheck?: boolean;
+  /** Lumiverse rebuild only: the user's active AI connection. */
+  connectionId?: string;
 }
 export interface JarResponse {
   type: 'jar_bridge:response'; id: string; command: Exclude<JarCommand, 'cancel'>;

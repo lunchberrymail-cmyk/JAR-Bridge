@@ -1,7 +1,7 @@
 import type { SpindleAPI } from 'lumiverse-spindle-types';
 import { isRecordId, normalizeSummaries, object, toCardV2, type JarCardResult, type JarDeleteResult, type JarLinkResult, type JarRecordDetails, type JarResponse, type JarScriptsResult } from './jar-adapter';
 import { createJarTransport, JarStillRunningError, NO_LORE_TEXT, normalizeJarBase, type JarRoute } from './transport';
-import { createRebuildStore, lacksLoreText, parseRebuiltEntries, promptMessages, replyText, withSavedRebuild } from './lumiverse-rebuild';
+import { createRebuildStore, lacksLoreText, rebuildConnection, parseRebuiltEntries, promptMessages, replyText, withSavedRebuild } from './lumiverse-rebuild';
 import { characterIdOf, loreTrigger, mergeEarlierCapture, toLorebooks, type JarLorebookAction, type JarLorebooksResult } from './lorebook-adapter';
 import { assertLinkedConversation, isChatId, toConversations, toHistory } from './conversation-adapter';
 import { characterPageUrl, parseJanitorLink } from './janitor-link';
@@ -300,7 +300,9 @@ export function setupJarBackend(api: SpindleAPI): () => void {
             if (lacksLoreText(messages)) throw new Error(NO_LORE_TEXT);
             if (!await hasJarAccess(api, userId)) throw new Error('JAR Bridge can no longer verify access for your Lumiverse account.');
             if (!current()) return;
-            const answer = replyText(await api.generate.quiet({ type: 'quiet', messages, parameters: { temperature: 0.2, max_tokens: REBUILD_MAX_TOKENS }, userId, signal: job.abort.signal }));
+            const connectionId = await rebuildConnection(api, userId, request.connectionId);
+            if (!current()) return;
+            const answer = replyText(await api.generate.quiet({ type: 'quiet', messages, connection_id: connectionId, parameters: { temperature: 0.2, max_tokens: REBUILD_MAX_TOKENS }, userId, signal: job.abort.signal }));
             if (!current()) return;
             await rebuilds.save({ schemaVersion: 1, recordId: target, rebuiltAt: Date.now(), capturedAt: before.capturedAt, model: answer.model, entries: parseRebuiltEntries(answer.text) });
             if (!current()) return;

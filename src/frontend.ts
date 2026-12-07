@@ -185,7 +185,8 @@ export function setup(ctx: SpindleFrontendContext) {
       updateControls(); previewName.focus({ preventScroll: true }); preview.scrollIntoView?.({ block: 'start', behavior: 'auto' });
     } });
   linkPanel.append(janitorLogin.root);
-  const lorebooks = createLorebooks(ctx, { client, getBaseUrl: () => address.value.trim(), onBusy: value => { busy = value; updateControls(); renderList(); },
+  const lorebooks = createLorebooks(ctx, { client, getBaseUrl: () => address.value.trim(),
+    getConnectionId: () => { try { return ctx.connections?.getActive?.().activeProfileId ?? undefined; } catch { return undefined; } }, onBusy: value => { busy = value; updateControls(); renderList(); },
     // JAR saves each capture as its own record. Load the recovered card from it
     // directly: previewing the link again would make JAR add another record.
     importCard: () => { if (disposed || busy || mode !== 'archive' || !selected || imported || uncertain) return false; void runImport(); return true; },
