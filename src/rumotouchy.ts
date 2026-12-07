@@ -1,5 +1,5 @@
 import type { SpindleAPI } from 'lumiverse-spindle-types';
-import { MAX_LOREBOOK_ENTRIES, worldInfoEntries, type JarLorebook, type JarLorebooksResult } from './lorebook-adapter';
+import { MAX_LOREBOOK_ENTRIES, worldInfoEntries, type JarLorebook, type JarLorebooksResult, type JarUnavailable } from './lorebook-adapter';
 import { worldInfoEntry } from './lumiverse-rebuild';
 import { toDirectCard } from './janitor-direct';
 import { cardMetadata, object, type JarCardResult } from './jar-adapter';
@@ -19,7 +19,10 @@ const MAX_KEYWORDS = 2000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface ExtractedBook { id: string; title: string; entries: Record<string, unknown>[] }
-export interface SavedExtraction { schemaVersion: 1; characterId: string; extractedAt: number; name?: string; books: ExtractedBook[]; scripts: JanitorScript[] }
+/** A book or script the character links, as the site listed it. */
+export interface LinkedItem { id: string; title: string; kind: 'lorebook' | 'script'; hidden: boolean; found: boolean }
+export interface SavedExtraction { schemaVersion: 1; characterId: string; extractedAt: number; name?: string; books: ExtractedBook[]; scripts: JanitorScript[]; linked?: LinkedItem[] }
+const MAX_LINKED = 100;
 
 const text = (value: unknown, limit: number) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 
@@ -165,11 +168,32 @@ export function toExtraction(result: Record<string, unknown>, characterId: strin
     scripts.push({ id: text(script.id, 120) || String(scripts.length), title: text(script.title, 200) || 'Untitled script', source });
     if (scripts.length >= MAX_SCRIPTS) break;
   }
+  // Everything the character links, so a book or script with nothing to import still shows.
+  const linked = new Map<string, LinkedItem>();
+  for (const item of Array.isArray(result.scripts) ? result.scripts : []) {
+    const script = object(item);
+    const id = text(script.id, 120);
+    if (!id || linked.size >= MAX_LINKED) continue;
+    linked.set(id, { id, title: text(script.title, 200) || 'Untitled', kind: script.type === 'lorebook' ? 'lorebook' : 'script',
+      hidden: script.status === 'public_metadata_only', found: books.has(id) });
+  }
+  for (const book of books.values()) if (!linked.has(book.id) && linked.size < MAX_LINKED) linked.set(book.id, { id: book.id, title: book.title, kind: 'lorebook', hidden: false, found: true });
   const name = text(result.display_title, 500) || text(result.name, 500);
   const greetings = Array.isArray(result.alternate_greetings) ? result.alternate_greetings : [];
   const card = [result.personality, result.scenario, result.first_message, ...greetings, result.example_dialogs, result.system_prompt, result.post_history_instructions];
   return { schemaVersion: 1, characterId: characterId.toLowerCase(), extractedAt, ...(name ? { name } : {}),
-    books: cleanBooks([...books.values()], [...card, ...scripts.map(script => script.source)]), scripts };
+    books: cleanBooks([...books.values()], [...card, ...scripts.map(script => script.source)]), scripts, linked: [...linked.values()] };
+}
+
+/** Linked books and scripts that brought nothing to import, with the reason. */
+export function unavailableItems(saved: SavedExtraction): JarUnavailable[] {
+  const have = new Set([...saved.books.map(book => book.id), ...saved.scripts.map(script => script.id)]);
+  return (saved.linked || []).filter(item => !have.has(item.id)).map(item => ({
+    title: item.title,
+    note: item.found ? 'Only script text found · nothing to import'
+      : item.hidden ? 'Script · code hidden, nothing found'
+        : item.kind === 'lorebook' ? 'Lorebook · nothing found' : 'Script · nothing found',
+  }));
 }
 
 /** Kept per JanitorAI character, so every JAR record of it shows the result. */
@@ -188,9 +212,12 @@ export function createExtractionStore(api: Pick<SpindleAPI, 'storage'>) {
         const scripts = (Array.isArray(stored.scripts) ? stored.scripts : []).map(object).flatMap(script => typeof script.source === 'string' && script.source.length <= MAX_SCRIPT_SOURCE
           ? [{ id: text(script.id, 120), title: text(script.title, 200) || 'Untitled script', source: script.source }] : []).slice(0, MAX_SCRIPTS);
         const name = text(stored.name, 500);
+        const linked = (Array.isArray(stored.linked) ? stored.linked : []).map(object).flatMap(item => text(item.id, 120)
+          ? [{ id: text(item.id, 120), title: text(item.title, 200) || 'Untitled', kind: item.kind === 'lorebook' ? 'lorebook' as const : 'script' as const,
+            hidden: item.hidden === true, found: item.found === true }] : []).slice(0, MAX_LINKED);
         // Extractions saved before the cleanup get it here, against their scripts.
         return { schemaVersion: 1, characterId: characterId.toLowerCase(), extractedAt: stored.extractedAt, ...(name ? { name } : {}),
-          books: cleanBooks(books, scripts.map(script => script.source)), scripts };
+          books: cleanBooks(books, scripts.map(script => script.source)), scripts, ...(linked.length ? { linked } : {}) };
       } catch { return undefined; }
     },
     async save(extraction: SavedExtraction) {
@@ -215,7 +242,10 @@ export function extraScripts(known: { id: string }[], saved: SavedExtraction | u
 export function withExtraction(lorebooks: JarLorebooksResult, saved: SavedExtraction | undefined): JarLorebooksResult {
   if (!saved) return lorebooks;
   const scripts = [...(lorebooks.scripts || []), ...extraScripts(lorebooks.scripts || [], saved).map(({ id, title }) => ({ id, title }))];
-  const withScripts = scripts.length ? { ...lorebooks, scripts } : lorebooks;
+  // Only what JAR does not list already, so no title shows twice.
+  const shown = new Set([...lorebooks.books.map(book => book.title), ...lorebooks.closedTitles, ...scripts.map(script => script.title)].map(title => title.trim().toLowerCase()));
+  const unavailable = unavailableItems(saved).filter(item => !shown.has(item.title.trim().toLowerCase()));
+  const withScripts = { ...lorebooks, ...(scripts.length ? { scripts } : {}), ...(unavailable.length ? { unavailable } : {}) };
   if (saved.extractedAt <= lorebooks.rebuiltAt) return withScripts;
   const publicTitles = new Set(lorebooks.books.filter(book => book.kind === 'public').map(book => book.title.trim().toLowerCase()));
   const scriptIds = new Set(scripts.map(script => script.id));
@@ -278,8 +308,9 @@ export function rumoLorebooks(saved: SavedExtraction): JarLorebooksResult {
   const books: JarLorebook[] = saved.books.filter(book => !scriptIds.has(book.id)).map(book => ({
     key: `rumo:${book.id}`, kind: 'public', title: book.title,
     description: `From the ${EXTRACTOR_NAME}. Keywords were guessed from the entries and closed books may be incomplete; very general keywords may fire too often.`,
-    entries: book.entries,
+    entries: book.entries, source: 'rumotouchy',
   }));
+  const unavailable = unavailableItems(saved);
   return { recordId: rumoRecordId(saved.characterId), characterName: saved.name || 'Character', allowProxy: true, captured: false, capturedAt: 0, rebuiltAt: 0, closedTitles: [], books,
-    ...(saved.scripts.length ? { scripts: saved.scripts.map(({ id, title }) => ({ id, title })) } : {}) };
+    ...(saved.scripts.length ? { scripts: saved.scripts.map(({ id, title }) => ({ id, title })) } : {}), ...(unavailable.length ? { unavailable } : {}) };
 }

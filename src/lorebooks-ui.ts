@@ -353,13 +353,17 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
   function renderBanner() {
     const publicBooks = data?.books.filter(book => book.kind === 'public') || [];
     const scripts = data?.scripts || [];
-    banner.hidden = !data || hiddenCard || !(publicBooks.length || data.closedTitles.length || scripts.length);
+    const unavailable = data?.unavailable || [];
+    banner.hidden = !data || hiddenCard || !(publicBooks.length || data.closedTitles.length || scripts.length || unavailable.length);
     if (!data || banner.hidden) return;
     const done = (book: JarLorebook): [string, string] | undefined => {
       const attached = attachedTo.get(bookKey(book));
       return attached ? ['done', `Attached to ${attached.name}`] : imported.has(bookKey(book)) ? ['done', 'In World Info'] : undefined;
     };
-    const rows: [string, string, string][] = publicBooks.map(book => [book.title, ...(done(book) || (autoTried.has(bookKey(book)) ? ['partial', 'Open · not imported, use Import lorebook'] : ['open', 'Open · imports with the card']))] as [string, string, string]);
+    const rows: [string, string, string][] = publicBooks.map(book => {
+      const from = book.source === 'rumotouchy' ? 'Found by rumotouchy' : 'Open';
+      return [book.title, ...(done(book) || (autoTried.has(bookKey(book)) ? ['partial', `${from} · not imported, use Import lorebook`] : ['open', `${from} · imports with the card`]))] as [string, string, string];
+    });
     const rebuilt = data.books.find(book => book.kind === 'rebuilt');
     const rebuiltDone = rebuilt && done(rebuilt);
     const [tone, state] = rebuiltDone ? [rebuiltDone[0], `Rebuilt · ${rebuiltDone[1]}`]
@@ -374,6 +378,7 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
           : scriptsOn.checked ? ['open', 'Script · runs with the card'] : ['open', 'Script · off'];
       rows.push([script.title, rowTone, label]);
     }
+    for (const item of unavailable) rows.push([item.title, 'closed', item.note]);
     bannerRows.replaceChildren(...rows.map(([title, rowTone, label]) => {
       const row = el('li', ''); row.dataset.tone = rowTone;
       row.append(el('span', 'jar-book-status-name', title), el('span', 'jar-book-status-state', label));

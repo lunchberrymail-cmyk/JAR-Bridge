@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { toLorebooks } from '../src/lorebook-adapter';
 import { setupJarBackend } from '../src/backend';
-import { extractCharacter, toExtraction, withExtraction } from '../src/rumotouchy';
+import { extractCharacter, rumoLorebooks, toExtraction, withExtraction } from '../src/rumotouchy';
 
 const CHARACTER = '19b848d9-b627-490f-acec-17ed61b3f14f';
 const cleanups: (() => void)[] = [];
@@ -56,6 +56,21 @@ describe('turning the site’s result into books and scripts', () => {
       privateLorebookReconstruction: { reconstructedAt: 900, worldInfo: { entries: [{ key: ['A'], content: 'JAR rebuild' }] } } };
     const view = withExtraction(toLorebooks(record), toExtraction(SITE_RESULT, CHARACTER, 500));
     expect(view.books.filter(book => book.kind === 'rebuilt').map(book => book.entries[0].content)).toEqual(['JAR rebuild']);
+  });
+
+  test('lists linked books and scripts that brought nothing, so none seems missing', () => {
+    const result = { ...SITE_RESULT, scripts: [...SITE_RESULT.scripts,
+      { id: 'dkp', title: 'Delta Kappa Psi NPCs', type: 'advanced', status: 'public_metadata_only', js_source: '' },
+      { id: 'quiet', title: 'Quiet Book', type: 'lorebook', status: 'recovered_via_diff', js_source: '' }] };
+    const view = rumoLorebooks(toExtraction(result, CHARACTER, 500));
+    expect(view.books.every(book => book.source === 'rumotouchy')).toBe(true);
+    expect(view.unavailable).toEqual([
+      { title: 'Delta Kappa Psi NPCs', note: 'Script · code hidden, nothing found' },
+      { title: 'Quiet Book', note: 'Lorebook · nothing found' },
+    ]);
+    // With JAR, only what JAR does not already list is added.
+    const record = { id: '123-abc', characterName: 'Orthea', characterId: CHARACTER, publicLorebooks: [{ id: 'quiet', title: 'Quiet Book', accessible: false }] };
+    expect(withExtraction(toLorebooks(record), toExtraction(result, CHARACTER, 500)).unavailable?.map(item => item.title)).toEqual(['Delta Kappa Psi NPCs']);
   });
 
   test('drops script text, script appends and padded repeats from the entries', () => {

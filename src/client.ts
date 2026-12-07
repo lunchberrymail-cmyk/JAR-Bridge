@@ -106,6 +106,7 @@ function isLorebooks(value: unknown, recordId?: string): boolean {
     && (result.loreFired === undefined || typeof result.loreFired === 'boolean')
     && (result.jarIdle === undefined || typeof result.jarIdle === 'boolean')
     && (result.scripts === undefined || (Array.isArray(result.scripts) && result.scripts.every(item => typeof object(item)?.title === 'string' && typeof object(item)?.id === 'string')))
+    && (result.unavailable === undefined || (Array.isArray(result.unavailable) && result.unavailable.every(item => typeof object(item)?.title === 'string' && typeof object(item)?.note === 'string')))
     && Array.isArray(result.books) && result.books.every(item => {
       const book = object(item);
       return !!book && typeof book.key === 'string' && (book.kind === 'public' || book.kind === 'rebuilt') && typeof book.title === 'string'

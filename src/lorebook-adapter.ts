@@ -10,7 +10,11 @@ export interface JarLorebook {
   entries: Record<string, unknown>[];
   model?: string;
   rebuiltAt?: number;
+  /** Set when the entries came from the rumotouchy extractor rather than JanitorAI's own book. */
+  source?: 'rumotouchy';
 }
+/** A book or script the character has that brought nothing to import, and why. */
+export interface JarUnavailable { title: string; note: string }
 export interface JarLorebooksResult {
   recordId: string;
   characterName: string;
@@ -22,6 +26,8 @@ export interface JarLorebooksResult {
   /** Titles of linked books JAR could not download (closed or removed). */
   closedTitles: string[];
   books: JarLorebook[];
+  /** Linked books and scripts with nothing to import, listed so none seems missing. */
+  unavailable?: JarUnavailable[];
   /**
    * False when the trigger message changed nothing in the captured prompt, so no
    * keyword-triggered closed entry fired. Unknown (absent) without JAR's probe.
