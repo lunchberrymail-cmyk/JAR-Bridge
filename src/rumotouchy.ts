@@ -1,0 +1,148 @@
+import type { SpindleAPI } from 'lumiverse-spindle-types';
+import { object } from './jar-adapter';
+import { MAX_LOREBOOK_ENTRIES, worldInfoEntries, type JarLorebook, type JarLorebooksResult } from './lorebook-adapter';
+import { worldInfoEntry } from './lumiverse-rebuild';
+import { MAX_SCRIPTS, MAX_SCRIPT_SOURCE, type JanitorScript } from './script-source';
+
+/**
+ * rumotouchy's extractor (a third-party site) probes a JanitorAI character with its
+ * own accounts and returns its lorebook entries, closed books included, and its
+ * scripts. Only the character's public link is sent; no login of the user's.
+ */
+export const EXTRACTOR_ORIGIN = 'https://extractor.rumotouchy.top';
+export const EXTRACTOR_NAME = 'rumotouchy extractor';
+const FILE_PREFIX = 'extracted-';
+/** The site's own page gives up after 540 s. */
+const WAIT_LIMIT_MS = 9 * 60_000;
+const MAX_KEYWORDS = 2000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface ExtractedBook { id: string; title: string; entries: Record<string, unknown>[] }
+export interface SavedExtraction { schemaVersion: 1; characterId: string; extractedAt: number; books: ExtractedBook[]; scripts: JanitorScript[] }
+
+const text = (value: unknown, limit: number) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
+
+async function call(api: Pick<SpindleAPI, 'cors'>, path: string, body?: unknown): Promise<Record<string, unknown>> {
+  let response: Record<string, unknown>;
+  try {
+    response = object(await api.cors(`${EXTRACTOR_ORIGIN}${path}`, { method: body ? 'POST' : 'GET', headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}), responseType: 'text' }));
+  } catch { throw new Error('The rumotouchy extractor could not be reached from the Lumiverse server. Try again later.'); }
+  const status = typeof response.status === 'number' ? response.status : 0;
+  let data: Record<string, unknown> = {};
+  try { data = object(JSON.parse(typeof response.body === 'string' ? response.body : '')); } catch { /* reported below */ }
+  if (status < 200 || status >= 300 || !Object.keys(data).length) {
+    const reason = text(data.error, 300);
+    throw new Error(reason ? `The rumotouchy extractor said: ${reason}` : `The rumotouchy extractor did not answer properly (HTTP ${status || 'error'}). Try again later.`);
+  }
+  return data;
+}
+
+/** Runs one extraction job on the site and returns the result for this character. */
+export async function extractCharacter(api: Pick<SpindleAPI, 'cors'>, characterId: string, options: { force?: boolean; keywords?: string; current: () => boolean; pollMs?: number; now?: () => number }): Promise<Record<string, unknown> | undefined> {
+  if (!UUID.test(characterId)) throw new Error('JAR has no JanitorAI character ID for this character. Preview its link again.');
+  const now = options.now ?? Date.now;
+  const started = await call(api, '/api/jai/extract/start', {
+    input: `https://janitorai.com/characters/${characterId.toLowerCase()}`, probe_hidden: true, deep_lore_scan: true,
+    force_refresh: options.force === true, custom_keywords: text(options.keywords, MAX_KEYWORDS),
+  });
+  const jobId = text(started.job_id, 120);
+  if (started.ok === false || !/^[A-Za-z0-9_-]+$/.test(jobId)) throw new Error(text(started.error, 300) || 'The rumotouchy extractor did not start. Try again later.');
+  const since = now();
+  for (;;) {
+    if (!options.current()) return undefined;
+    if (now() - since > WAIT_LIMIT_MS) throw new Error('The rumotouchy extractor took longer than 9 minutes. Try again later.');
+    await new Promise(resolve => setTimeout(resolve, options.pollMs ?? 2000));
+    if (!options.current()) return undefined;
+    const state = await call(api, `/api/jai/extract/status/${encodeURIComponent(jobId)}`);
+    if (state.status === 'running') continue;
+    const results = Array.isArray(state.results) ? state.results.map(object) : [];
+    const result = results.find(item => String(item.character_id).toLowerCase() === characterId.toLowerCase());
+    if (result) return result;
+    const failed = Array.isArray(state.errors) ? object(state.errors[0]).error : undefined;
+    throw new Error(text(state.error, 300) || text(failed, 300) || 'The rumotouchy extractor found nothing for this character.');
+  }
+}
+
+/** Books by their source lorebook, and scripts whose real code the site returned. */
+export function toExtraction(result: Record<string, unknown>, characterId: string, extractedAt: number): SavedExtraction {
+  const books = new Map<string, ExtractedBook>();
+  let count = 0;
+  for (const item of Array.isArray(result.lore_entries) ? result.lore_entries : []) {
+    if (count >= MAX_LOREBOOK_ENTRIES) break;
+    const raw = object(item);
+    const id = text(raw._lorebook_id, 120) || 'unknown';
+    const book = books.get(id) ?? { id, title: text(raw._lorebook_title, 200) || 'Lorebook', entries: [] };
+    const entry = worldInfoEntry(raw, book.entries.length);
+    if (!entry.content) continue;
+    book.entries.push(entry); books.set(id, book); count++;
+  }
+  // A script the site "decompiled" from replies repeats its lore entries as code;
+  // the entries are kept instead, so only original code is offered to run.
+  const scripts: JanitorScript[] = [];
+  for (const item of Array.isArray(result.scripts) ? result.scripts : []) {
+    const script = object(item);
+    const source = typeof script.js_source === 'string' ? script.js_source.trim() : '';
+    if (script.type !== 'advanced' || script.status !== 'direct_code' || !source || source.length > MAX_SCRIPT_SOURCE) continue;
+    scripts.push({ id: text(script.id, 120) || String(scripts.length), title: text(script.title, 200) || 'Untitled script', source });
+    if (scripts.length >= MAX_SCRIPTS) break;
+  }
+  return { schemaVersion: 1, characterId: characterId.toLowerCase(), extractedAt, books: [...books.values()], scripts };
+}
+
+/** Kept per JanitorAI character, so every JAR record of it shows the result. */
+export function createExtractionStore(api: Pick<SpindleAPI, 'storage'>) {
+  const file = (characterId: string) => `${FILE_PREFIX}${characterId.toLowerCase()}.json`;
+  return {
+    async load(characterId: string): Promise<SavedExtraction | undefined> {
+      if (!UUID.test(characterId)) return undefined;
+      try {
+        const stored = object(JSON.parse(await api.storage.read(file(characterId))));
+        if (stored.schemaVersion !== 1 || stored.characterId !== characterId.toLowerCase() || typeof stored.extractedAt !== 'number') return undefined;
+        const books = (Array.isArray(stored.books) ? stored.books : []).map(object).flatMap(book => {
+          const entries = worldInfoEntries({ entries: book.entries });
+          return entries.length ? [{ id: text(book.id, 120), title: text(book.title, 200) || 'Lorebook', entries }] : [];
+        });
+        const scripts = (Array.isArray(stored.scripts) ? stored.scripts : []).map(object).flatMap(script => typeof script.source === 'string' && script.source.length <= MAX_SCRIPT_SOURCE
+          ? [{ id: text(script.id, 120), title: text(script.title, 200) || 'Untitled script', source: script.source }] : []).slice(0, MAX_SCRIPTS);
+        return { schemaVersion: 1, characterId: characterId.toLowerCase(), extractedAt: stored.extractedAt, books, scripts };
+      } catch { return undefined; }
+    },
+    async save(extraction: SavedExtraction) {
+      if (!UUID.test(extraction.characterId)) throw new Error('Preview the character from JAR again.');
+      await api.storage.write(file(extraction.characterId), JSON.stringify(extraction));
+    },
+  };
+}
+
+/** Scripts the site has that JAR does not; JAR's own copy wins. */
+export function extraScripts(known: { id: string }[], saved: SavedExtraction | undefined): JanitorScript[] {
+  const ids = new Set(known.map(script => script.id));
+  return (saved?.scripts || []).filter(script => !ids.has(script.id));
+}
+
+/**
+ * The extraction as one closed-lorebook book, like JAR's rebuild. Books JAR
+ * imports as public, and books that are the lore of a script the bridge can run,
+ * are left out so nothing is added twice. A newer rebuild replaces it, and the
+ * other way round.
+ */
+export function withExtraction(lorebooks: JarLorebooksResult, saved: SavedExtraction | undefined): JarLorebooksResult {
+  if (!saved) return lorebooks;
+  const scripts = [...(lorebooks.scripts || []), ...extraScripts(lorebooks.scripts || [], saved).map(({ id, title }) => ({ id, title }))];
+  const withScripts = scripts.length ? { ...lorebooks, scripts } : lorebooks;
+  if (saved.extractedAt <= lorebooks.rebuiltAt) return withScripts;
+  const publicTitles = new Set(lorebooks.books.filter(book => book.kind === 'public').map(book => book.title.trim().toLowerCase()));
+  const scriptIds = new Set(scripts.map(script => script.id));
+  const kept = saved.books.filter(book => !publicTitles.has(book.title.trim().toLowerCase()) && !scriptIds.has(book.id));
+  const entries = kept.flatMap(book => book.entries.map(entry => ({ ...entry, comment: kept.length > 1 ? `${book.title} · ${String(entry.comment ?? '')}`.slice(0, 300) : entry.comment })))
+    .slice(0, MAX_LOREBOOK_ENTRIES).map((entry, uid) => ({ ...entry, uid, displayIndex: uid }));
+  if (!entries.length) return withScripts;
+  const name = kept.length === 1 ? kept[0].title : `${lorebooks.characterName.trim() || 'Character'} closed lorebook`;
+  const book: JarLorebook = {
+    key: `rebuilt:rumotouchy:${saved.extractedAt}`, kind: 'rebuilt', title: `${name} (extracted)`,
+    description: `Recovered by the ${EXTRACTOR_NAME} from ${kept.map(item => item.title).join(', ')}. Keywords were guessed from the entries; very general ones may fire too often.`,
+    entries, model: EXTRACTOR_NAME, rebuiltAt: saved.extractedAt,
+  };
+  return { ...withScripts, rebuiltAt: saved.extractedAt, books: [...withScripts.books.filter(item => item.kind !== 'rebuilt'), book] };
+}

@@ -61,7 +61,7 @@ export interface JarLinkResult {
 }
 export type JarCommand = 'check' | 'connect' | 'list' | 'card' | 'conversations' | 'history' | 'preview-link'
   | 'lorebooks' | 'capture-lorebook' | 'rebuild-lorebook' | 'attach-lorebook' | 'delete-records' | 'record-details'
-  | 'direct-save' | 'direct-status' | 'direct-clear' | 'direct-preview' | 'attach-scripts' | 'detach-scripts' | 'rebuild-lumiverse'
+  | 'direct-save' | 'direct-status' | 'direct-clear' | 'direct-preview' | 'attach-scripts' | 'detach-scripts' | 'rebuild-lumiverse' | 'extract-rumotouchy'
   | 'script-characters' | 'script-list' | 'script-save' | 'script-remove' | 'script-test' | 'cancel';
 export interface JarRequest {
   type: 'jar_bridge:request'; id: string; command: JarCommand;
@@ -73,6 +73,8 @@ export interface JarRequest {
   recordIds?: string[];
   /** A pasted JanitorAI login, sent once to be checked and stored; never returned. */
   token?: string;
+  /** rumotouchy extraction only: extra words to probe keyword-locked entries. */
+  keywords?: string;
   /** Script editor: a character search, one script, a script ID, or a test message. */
   search?: string;
   script?: { id?: string; title: string; source: string };

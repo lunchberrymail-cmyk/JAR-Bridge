@@ -6,7 +6,7 @@ import type { JarScriptsResult } from './jar-adapter';
 import { defaultLoreTrigger, loreTriggerSources, MAX_TRIGGER_TEXT, nativeLorebook, type JarLoreTrigger, type JarLorebook, type JarLorebookAction, type JarLorebooksResult } from './lorebook-adapter';
 
 type Client = ReturnType<typeof createJarClient>;
-type Action = 'capture' | 'rebuild' | 'rebuild-lumiverse';
+type Action = 'capture' | 'rebuild' | 'rebuild-lumiverse' | 'extract';
 type TriggerSource = typeof loreTriggerSources[number];
 const sourceLabels: Record<TriggerSource, string> = {
   card: 'Character card', siteDescription: 'Card description on JanitorAI', scenario: 'Scenario', greetings: 'First message(s)',
@@ -41,6 +41,7 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const confirmText: Record<Action, string> = {
   capture: 'JAR will open its signed-in JanitorAI browser, create a temporary chat with this character, send probe messages to trigger its lorebook entries, then delete the chat. Entries only appear when one of their keywords is in the trigger message, so add any words you expect to unlock more. Use a throwaway JanitorAI account for this, not your main one. The creator chose to keep this lorebook closed.',
   rebuild: 'JAR will send the captured lorebook text and this character’s card to the extraction LLM set in JAR’s ⚙ Settings. This uses that service’s quota or credit. The LLM infers trigger keywords, so review them after import.',
+  extract: 'JAR Bridge will send this character’s public JanitorAI link (nothing else) to the rumotouchy extractor at extractor.rumotouchy.top, a third-party site not run by JAR or Lumiverse. It chats with the character using its own JanitorAI accounts and returns the lorebook entries it finds, closed books included, plus any script code JAR does not have. It usually takes 1–3 minutes and needs no JAR login or AI. Its keywords are guessed, so review them after import.',
   'rebuild-lumiverse': 'JAR Bridge will send the captured lorebook text and this character’s card to the AI connection you chat with in Lumiverse, using the same instructions as JAR’s rebuild. This uses that connection’s quota or credit and can take a few minutes for a large lorebook. The AI infers trigger keywords, so review them after import.',
 };
 
@@ -156,7 +157,9 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
   const rebuildButton = button('Rebuild with JAR’s LLM…', () => ask('rebuild'));
   // Uses the connection the user chats with, for when JAR has no extraction LLM.
   const rebuildLumiverseButton = button('Rebuild with Lumiverse’s AI…', () => ask('rebuild-lumiverse'));
-  const closedActions = el('div', 'jar-actions jar-lorebook-actions'); closedActions.append(captureButton, rebuildLumiverseButton, rebuildButton);
+  // A third-party site that probes the character itself: no JAR capture or AI needed.
+  const extractButton = button('Get from rumotouchy…', () => ask('extract'), 'jar-button jar-primary');
+  const closedActions = el('div', 'jar-actions jar-lorebook-actions'); closedActions.append(extractButton, captureButton, rebuildLumiverseButton, rebuildButton);
   const confirm = el('div', 'jar-lorebook-confirm'); confirm.hidden = true; confirm.setAttribute('role', 'group'); confirm.setAttribute('aria-label', 'Confirm lorebook action');
   const confirmMessage = el('p', 'jar-help');
   // What JAR's trigger message contains: the user's words plus the chosen sources.
@@ -165,7 +168,8 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
   const words = el('textarea', 'jar-input'); words.rows = 3; words.maxLength = MAX_TRIGGER_TEXT;
   words.placeholder = 'Names, places, factions or other words likely to trigger hidden entries';
   words.addEventListener('input', () => updateConfirm());
-  wordsLabel.append(el('span', 'jar-help', 'Your words (optional), added to the trigger message'), words);
+  const wordsHint = el('span', 'jar-help', 'Your words (optional), added to the trigger message');
+  wordsLabel.append(wordsHint, words);
   const sources = el('details', 'jar-lorebook-sources'); sources.append(el('summary', '', 'Also include'));
   const sourceInputs = {} as Record<TriggerSource, HTMLInputElement>;
   for (const source of loreTriggerSources) {
@@ -191,6 +195,7 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
   const status = el('p', 'jar-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const refresh = button('Check JAR for lorebooks', () => { void load(); }, 'jar-link');
   root.append(heading, intro, refresh, picker, vectorizeLabel, vectorizeHint, notice, callout, books, scriptBox, closed, waitRow, status);
+  function how(book: JarLorebook) { return book.key.startsWith('rebuilt:rumotouchy:') ? 'recovered by the rumotouchy extractor' : 'rebuilt from the closed lorebook'; }
   function pendingRebuilt() { return data?.books.find(book => book.kind === 'rebuilt' && !uncertain.has(bookKey(book)) && (!imported.has(bookKey(book)) || needsAttach(book))); }
 
   function message(text: string, tone = '') { if (disposed) return; status.textContent = text; status.dataset.tone = tone; status.hidden = !text; }
@@ -207,8 +212,8 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
       const target = attachTarget();
       calloutText.textContent = needsAttach(pending) ? `${pending.title} is in your World Info but not attached to ${target!.name}.`
         : target
-        ? `${pending.title} was rebuilt from the closed lorebook. It is not attached automatically because its keywords were inferred by an LLM; review it below, then add it to ${target.name}.`
-        : `${pending.title} was rebuilt from the closed lorebook. Import the character card, or choose the character you already have above, to attach it. You can also import it on its own.`;
+        ? `${pending.title} was ${how(pending)}. It is not attached automatically because its keywords were ${pending.key.startsWith('rebuilt:rumotouchy:') ? 'guessed' : 'inferred by an LLM'}; review it below, then add it to ${target.name}.`
+        : `${pending.title} was ${how(pending)}. Import the character card, or choose the character you already have above, to attach it. You can also import it on its own.`;
       calloutButton.textContent = needsAttach(pending) ? `Attach to ${target!.name}` : target ? `Import and attach to ${target.name}` : 'Import rebuilt lorebook';
     }
     calloutButton.disabled = locked;
@@ -240,7 +245,7 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
         ? 'The creator hides this character’s definition and does not allow proxies, so JAR cannot recover it. Use a downloaded card file instead.'
         : `The creator hides this character’s definition. JAR can recover it from a temporary chat.${lore} The recovered card is pieced together from the chat prompt, so review it before importing.`;
       captureButton.hidden = !data.allowProxy; captureButton.textContent = 'Capture hidden card with JAR…';
-      rebuildButton.hidden = rebuildLumiverseButton.hidden = true;
+      rebuildButton.hidden = rebuildLumiverseButton.hidden = extractButton.hidden = true;
     } else if (data && showClosed) {
       const earlier = data.earlierRecordAt ? `Using the capture JAR saved with an earlier copy of this character (captured ${new Date(data.earlierRecordAt).toLocaleString()}). ` : '';
       const titles = `${data.closedTitles.length ? `JAR could not download: ${data.closedTitles.join(', ')}. ` : ''}${earlier}`;
@@ -249,16 +254,20 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
         ? `${titles}This character’s creator does not allow proxies, so JAR cannot capture its closed lorebook.`
         : rebuilt ? `${titles}A rebuilt copy is listed above. You can capture or rebuild again if the lorebook changed.`
           : data.captured ? `${titles}JAR has captured the closed lorebook text. Rebuild it with your Lumiverse AI or JAR’s LLM to get entries with trigger keywords.`
-            : `${titles}JAR can capture closed lorebook text, then rebuild it into entries with your Lumiverse AI or JAR’s LLM. Each step runs only when you confirm it.`;
+            : `${titles}Get it from the rumotouchy extractor, or let JAR capture the text and rebuild it into entries with your Lumiverse AI or JAR’s LLM. Each step runs only when you confirm it.`;
       captureButton.hidden = !data.allowProxy; captureButton.textContent = data.captured ? 'Capture again…' : 'Capture closed lorebook…';
+      extractButton.hidden = false;
+      extractButton.textContent = data.books.some(book => book.key.startsWith('rebuilt:rumotouchy:')) ? 'Get again from rumotouchy…' : 'Get from rumotouchy…';
       rebuildButton.hidden = rebuildLumiverseButton.hidden = !data.captured;
       rebuildButton.textContent = rebuilt ? 'Rebuild again with JAR’s LLM…' : 'Rebuild with JAR’s LLM…';
       rebuildLumiverseButton.textContent = rebuilt ? 'Rebuild again with Lumiverse’s AI…' : 'Rebuild with Lumiverse’s AI…';
     }
-    captureButton.disabled = rebuildButton.disabled = rebuildLumiverseButton.disabled = locked || !!confirming;
+    captureButton.disabled = rebuildButton.disabled = rebuildLumiverseButton.disabled = extractButton.disabled = locked || !!confirming;
     confirm.hidden = !confirming;
-    if (confirming) { confirmMessage.textContent = (hiddenCard && confirming === 'capture' ? 'JAR also recovers the hidden character definition from this chat. ' : '') + confirmText[confirming]; confirmYes.textContent = confirming === 'capture' ? 'Yes, capture' : 'Yes, rebuild'; }
-    trigger.hidden = confirming !== 'capture';
+    if (confirming) { confirmMessage.textContent = (hiddenCard && confirming === 'capture' ? 'JAR also recovers the hidden character definition from this chat. ' : '') + confirmText[confirming]; confirmYes.textContent = confirming === 'capture' ? 'Yes, capture' : confirming === 'extract' ? 'Yes, send the link' : 'Yes, rebuild'; }
+    trigger.hidden = confirming !== 'capture' && confirming !== 'extract';
+    sources.hidden = confirming === 'extract';
+    wordsHint.textContent = confirming === 'extract' ? 'Your words (optional), probed as extra keywords' : 'Your words (optional), added to the trigger message';
     words.disabled = locked; for (const source of loreTriggerSources) sourceInputs[source].disabled = locked;
     updateConfirm(); confirmNo.disabled = locked;
     waitRow.hidden = !waiting; stop.disabled = !waiting;
@@ -469,6 +478,7 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
     const token = ++generation, id = recordId, before = data, forCard = hiddenCard && action === 'capture';
     let recovered = false;
     const verb = action === 'capture' ? 'capturing the closed lorebook' : action === 'rebuild' ? 'rebuilding the lorebook with its LLM' : 'rebuilding the lorebook';
+    const again = before.books.some(book => book.key.startsWith('rebuilt:rumotouchy:'));
     if (action === 'rebuild-lumiverse') {
       let granted: string[] = [];
       try { granted = await ctx.permissions.getGranted(); } catch { /* ask below */ }
@@ -476,13 +486,15 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
       if (disposed || token !== generation) return;
       if (!granted.includes('generation')) { message('Rebuilding with your Lumiverse AI needs the Generation permission. Nothing was sent.', 'warning'); return; }
     }
-    setBusy(true); message(action === 'rebuild-lumiverse' ? 'Your Lumiverse AI is rebuilding the lorebook. A large lorebook can take a few minutes…' : `JAR is ${verb}…`);
+    setBusy(true); message(action === 'rebuild-lumiverse' ? 'Your Lumiverse AI is rebuilding the lorebook. A large lorebook can take a few minutes…'
+      : action === 'extract' ? 'The rumotouchy extractor is probing this character. This usually takes 1–3 minutes…' : `JAR is ${verb}…`);
     const finished = (next: JarLorebooksResult) => action === 'capture'
       ? next.captured && (next.capturedAt > before.capturedAt || !before.captured)
       : next.rebuiltAt > before.rebuiltAt;
     try {
-      const reply = await options.client.request(action === 'capture' ? 'capture-lorebook' : action === 'rebuild' ? 'rebuild-lorebook' : 'rebuild-lumiverse', options.getBaseUrl(), id, undefined, undefined,
-        action === 'capture' ? { ...(before.captured ? { force: true } : {}), trigger: triggerChoice() } : undefined) as JarLorebookAction;
+      const reply = await options.client.request(action === 'capture' ? 'capture-lorebook' : action === 'rebuild' ? 'rebuild-lorebook' : action === 'extract' ? 'extract-rumotouchy' : 'rebuild-lumiverse', options.getBaseUrl(), id, undefined, undefined,
+        action === 'capture' ? { ...(before.captured ? { force: true } : {}), trigger: triggerChoice() }
+          : action === 'extract' ? { ...(again ? { force: true } : {}), keywords: words.value.trim() } : undefined) as JarLorebookAction;
       if (disposed || token !== generation) return;
       data = reply.lorebooks;
       if (reply.state === 'running' && !finished(data)) {
@@ -504,8 +516,9 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
       if (disposed || token !== generation) return;
       if (forCard && finished(data)) { recovered = true; message('Captured. Loading the recovered card…', 'success'); return; }
       message(!finished(data) ? 'JAR did not report a new result. Check JAR’s console, then try again.'
-        : action === 'capture' ? 'Captured. Rebuild it with your Lumiverse AI or JAR’s LLM to get entries with trigger keywords.' : 'Rebuilt. Review the entries, then import the lorebook.', finished(data) ? 'success' : 'warning');
-    } catch (error) { if (!isAbort(error) && !disposed && token === generation) message(error instanceof Error ? error.message : action === 'rebuild-lumiverse' ? 'The rebuild did not finish. Try again.' : 'JAR could not finish this step.', 'error'); }
+        : action === 'capture' ? 'Captured. Rebuild it with your Lumiverse AI or JAR’s LLM to get entries with trigger keywords.'
+          : action === 'extract' ? 'Extracted. Review the entries, then import the lorebook.' : 'Rebuilt. Review the entries, then import the lorebook.', finished(data) ? 'success' : 'warning');
+    } catch (error) { if (!isAbort(error) && !disposed && token === generation) message(error instanceof Error ? error.message : action === 'rebuild-lumiverse' ? 'The rebuild did not finish. Try again.' : action === 'extract' ? 'The extraction did not finish. Try again later.' : 'JAR could not finish this step.', 'error'); }
     finally { if (!disposed && token === generation) { waiting = false; setBusy(false); if (recovered && data) options.onHiddenCardCaptured?.(data.earlierRecordId || data.recordId); } }
   }
 

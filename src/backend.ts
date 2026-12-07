@@ -10,16 +10,17 @@ import { registerUuidHost } from './uuid-host';
 import { createJanitorDirect } from './janitor-direct';
 import { createScriptHost } from './script-host';
 import { createRebuildStore, lacksLoreText, parseRebuiltEntries, promptMessages, replyText, withSavedRebuild } from './lumiverse-rebuild';
+import { createExtractionStore, extractCharacter, extraScripts, toExtraction, withExtraction } from './rumotouchy';
 import { hasScriptMacro, toScripts, withoutScriptMacros, withScriptMacro } from './script-source';
 import { createMyScripts } from './my-scripts';
 
 type Job = { id: string; cancelled: boolean; timer: ReturnType<typeof setTimeout>; abort: AbortController };
 /** A rebuild with the user's own AI can take minutes for a large lorebook. */
-const LONG_COMMANDS: Record<string, number> = { 'rebuild-lumiverse': 15 * 60_000 };
+const LONG_COMMANDS: Record<string, number> = { 'rebuild-lumiverse': 15 * 60_000, 'extract-rumotouchy': 10 * 60_000 };
 const requestChannel = 'jar_bridge:request';
 const responseChannel = 'jar_bridge:response';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const commands = new Set(['check', 'connect', 'list', 'card', 'conversations', 'history', 'preview-link', 'lorebooks', 'capture-lorebook', 'rebuild-lorebook', 'attach-lorebook', 'delete-records', 'record-details', 'direct-save', 'direct-status', 'direct-clear', 'direct-preview', 'attach-scripts', 'detach-scripts', 'rebuild-lumiverse', 'script-characters', 'script-list', 'script-save', 'script-remove', 'script-test']);
+const commands = new Set(['check', 'connect', 'list', 'card', 'conversations', 'history', 'preview-link', 'lorebooks', 'capture-lorebook', 'rebuild-lorebook', 'attach-lorebook', 'delete-records', 'record-details', 'direct-save', 'direct-status', 'direct-clear', 'direct-preview', 'attach-scripts', 'detach-scripts', 'rebuild-lumiverse', 'extract-rumotouchy', 'script-characters', 'script-list', 'script-save', 'script-remove', 'script-test']);
 /** Lumiverse entity IDs are opaque; accept only short route-safe tokens. */
 function isEntityId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value);
@@ -61,6 +62,8 @@ export function setupJarBackend(api: SpindleAPI): () => void {
   // JanitorAI scripts run each reply through the jarScripts macro, in a sandbox.
   const scriptHost = createScriptHost(api);
   const rebuilds = createRebuildStore(api);
+  // rumotouchy extractions, kept per JanitorAI character.
+  const extractions = createExtractionStore(api);
   // Scripts the user adds to any character, run the same way as imported ones.
   const myScripts = createMyScripts(api, scriptHost);
   // Earlier JAR record holding a closed-lorebook capture for a previewed record.
@@ -90,7 +93,7 @@ export function setupJarBackend(api: SpindleAPI): () => void {
     const job: Job = { id, cancelled: false, abort: new AbortController(), timer: setTimeout(() => {
       if (!disposed && jobs.get(owner) === job) {
         job.cancelled = true; job.abort.abort(); jobs.delete(owner); binding.cancel(userId, frontendSessionId, id);
-        reply({ error: command === 'rebuild-lumiverse' ? 'Your Lumiverse AI took longer than 15 minutes, so the rebuild was stopped. Try a faster model, then try again.' : 'JAR took too long to respond. Check JAR, then try again.' });
+        reply({ error: command === 'rebuild-lumiverse' ? 'Your Lumiverse AI took longer than 15 minutes, so the rebuild was stopped. Try a faster model, then try again.' : command === 'extract-rumotouchy' ? 'The rumotouchy extractor took too long. Try again later.' : 'JAR took too long to respond. Check JAR, then try again.' });
       }
     }, LONG_COMMANDS[command] ?? 90_000) };
     jobs.set(owner, job);
@@ -252,18 +255,18 @@ export function setupJarBackend(api: SpindleAPI): () => void {
               ...(url ? { characterUrl: url } : {}), ...(card ? { card } : {
                 warning: 'This conversation is ready to review, but its character definition is incomplete. Choose an existing Lumiverse character for the history, or import a downloaded card file first.' }) } satisfies JarLinkResult;
           }
-        } else if (command === 'lorebooks' || command === 'capture-lorebook' || command === 'rebuild-lorebook' || command === 'rebuild-lumiverse') {
+        } else if (command === 'lorebooks' || command === 'capture-lorebook' || command === 'rebuild-lorebook' || command === 'rebuild-lumiverse' || command === 'extract-rumotouchy') {
           if (!isRecordId(request.recordId)) throw new Error('Preview a character from JAR first.');
           const recordId = request.recordId;
           const targetKey = `${owner}\0${baseUrl}\0${recordId}`;
           const hasCapture = (books: JarLorebooksResult) => books.captured || books.books.some(book => book.kind === 'rebuilt');
           // Returns the lorebook view and the JAR record capture/rebuild act on.
-          const readJar = async (): Promise<{ lorebooks: JarLorebooksResult; target: string }> => {
+          const readJar = async (): Promise<{ lorebooks: JarLorebooksResult; target: string; characterId: string }> => {
             const record = object(await get({ kind: 'card', recordId }));
             if (record.id !== recordId) throw new Error('JAR returned a different character. Preview the link again.');
             const fresh = toLorebooks(record);
             const characterId = characterIdOf(record);
-            if (hasCapture(fresh) || !characterId || !fresh.characterName) return { lorebooks: fresh, target: recordId };
+            if (hasCapture(fresh) || !characterId || !fresh.characterName) return { lorebooks: fresh, target: recordId, characterId };
             // Only same-named records are read, and only one with the same
             // JanitorAI character ID is used.
             const cached = captureTargets.get(targetKey);
@@ -279,19 +282,28 @@ export function setupJarBackend(api: SpindleAPI): () => void {
               captureTargets.set(targetKey, item.id);
               // The capture record also holds the public details: preview it next time.
               await remember(older);
-              return { lorebooks: mergeEarlierCapture(fresh, earlier, earlier.capturedAt || item.ts), target: item.id };
+              return { lorebooks: mergeEarlierCapture(fresh, earlier, earlier.capturedAt || item.ts), target: item.id, characterId };
             }
             captureTargets.delete(targetKey);
-            return { lorebooks: fresh, target: recordId };
+            return { lorebooks: fresh, target: recordId, characterId };
           };
           // A rebuild made with the user's Lumiverse AI is kept by the bridge, not JAR.
           const read = async () => {
             const view = await readJar();
-            return { ...view, lorebooks: withSavedRebuild(view.lorebooks, await rebuilds.load(view.target)) };
+            const rebuilt = withSavedRebuild(view.lorebooks, await rebuilds.load(view.target));
+            return { ...view, lorebooks: withExtraction(rebuilt, await extractions.load(view.characterId)) };
           };
-          const { lorebooks: before, target } = await read();
+          const { lorebooks: before, target, characterId } = await read();
           if (!current()) return;
           if (command === 'lorebooks') result = before;
+          else if (command === 'extract-rumotouchy') {
+            // Sends only the character's public JanitorAI link to the third-party site.
+            const found = await extractCharacter(api, characterId, { force: request.force === true, keywords: typeof request.keywords === 'string' ? request.keywords : '', current });
+            if (!found || !current()) return;
+            await extractions.save(toExtraction(found, characterId, Date.now()));
+            if (!current()) return;
+            result = { state: 'done', lorebooks: (await read()).lorebooks } satisfies JarLorebookAction;
+          }
           else if (command === 'rebuild-lumiverse') {
             // JAR prepares the same prompt its own rebuild would send; the user's
             // Lumiverse connection answers it instead of JAR's extraction LLM.
@@ -336,7 +348,9 @@ export function setupJarBackend(api: SpindleAPI): () => void {
           const record = object(await get({ kind: 'card', recordId: request.recordId }));
           if (!current()) return;
           if (record.id !== request.recordId) throw new Error('JAR returned a different character. Preview the link again.');
-          const scripts = toScripts(record);
+          const jarScripts = toScripts(record);
+          const scripts = [...jarScripts, ...extraScripts(jarScripts, await extractions.load(characterIdOf(record)))];
+          if (!current()) return;
           if (!scripts.length) throw new Error('JAR found no scripts with public code for this character.');
           const character = await api.characters.get(request.characterId, userId);
           if (!current()) return;

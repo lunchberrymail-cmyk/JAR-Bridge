@@ -6,7 +6,7 @@ import { characterPageUrl, parseJanitorLink, type JanitorLink } from './janitor-
 type Command = Exclude<JarRequest['command'], 'cancel'>;
 type Result = JarResponse['result'];
 type Context = Pick<SpindleFrontendContext, 'sendToBackend' | 'onBackendMessage'>;
-export type RequestExtras = Pick<JarRequest, 'force' | 'characterId' | 'worldBookId' | 'trigger' | 'recordIds' | 'token' | 'search' | 'script' | 'scriptId' | 'lastMessage'>;
+export type RequestExtras = Pick<JarRequest, 'force' | 'characterId' | 'worldBookId' | 'trigger' | 'recordIds' | 'token' | 'search' | 'script' | 'scriptId' | 'lastMessage' | 'keywords'>;
 type Pending = {
   id: string;
   command: Command;
@@ -29,7 +29,7 @@ export class CancelledError extends Error {
 let clientSequence = 0;
 const TIMEOUT_MS = 90_000;
 /** Slightly longer than the backend's own limit, so its message arrives first. */
-const LONG_TIMEOUT_MS: Partial<Record<Command, number>> = { 'rebuild-lumiverse': 15 * 60_000 + 30_000 };
+const LONG_TIMEOUT_MS: Partial<Record<Command, number>> = { 'rebuild-lumiverse': 15 * 60_000 + 30_000, 'extract-rumotouchy': 10 * 60_000 + 30_000 };
 const GENERIC_ERROR = 'JAR could not complete this request. Check JAR and try again.';
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -77,7 +77,7 @@ function isResult(value: unknown, pending: Pending): value is NonNullable<Result
       && typeof history.messageCount === 'number' && Number.isSafeInteger(history.messageCount) && history.messageCount > 0;
   }
   if (pending.command === 'lorebooks') return isLorebooks(result, pending.recordId);
-  if (pending.command === 'capture-lorebook' || pending.command === 'rebuild-lorebook' || pending.command === 'rebuild-lumiverse') return (result.state === 'done' || result.state === 'running') && isLorebooks(result.lorebooks, pending.recordId);
+  if (pending.command === 'capture-lorebook' || pending.command === 'rebuild-lorebook' || pending.command === 'rebuild-lumiverse' || pending.command === 'extract-rumotouchy') return (result.state === 'done' || result.state === 'running') && isLorebooks(result.lorebooks, pending.recordId);
   if (pending.command === 'attach-lorebook') return result.characterId === pending.extras?.characterId && Array.isArray(result.worldBookIds) && result.worldBookIds.includes(pending.extras?.worldBookId);
   if (pending.command === 'attach-scripts' || pending.command === 'detach-scripts') {
     return result.characterId === pending.extras?.characterId && Array.isArray(result.scripts)
@@ -214,7 +214,7 @@ export function createJarClient(ctx: Context): {
         };
         active = pending;
         try {
-          ctx.sendToBackend({ type: 'jar_bridge:request', id: pending.id, command, baseUrl, ...(recordId !== undefined ? { recordId } : {}), ...(chatId !== undefined ? { chatId } : {}), ...(link ? { sourceUrl: link.sourceUrl } : {}), ...(extras?.force === true ? { force: true } : {}), ...(extras?.characterId !== undefined ? { characterId: extras.characterId } : {}), ...(extras?.worldBookId !== undefined ? { worldBookId: extras.worldBookId } : {}), ...(extras?.trigger !== undefined ? { trigger: extras.trigger } : {}), ...(extras?.recordIds !== undefined ? { recordIds: extras.recordIds } : {}), ...(extras?.token !== undefined ? { token: extras.token } : {}), ...(extras?.search !== undefined ? { search: extras.search } : {}), ...(extras?.script !== undefined ? { script: extras.script } : {}), ...(extras?.scriptId !== undefined ? { scriptId: extras.scriptId } : {}), ...(extras?.lastMessage !== undefined ? { lastMessage: extras.lastMessage } : {}) } satisfies JarRequest);
+          ctx.sendToBackend({ type: 'jar_bridge:request', id: pending.id, command, baseUrl, ...(recordId !== undefined ? { recordId } : {}), ...(chatId !== undefined ? { chatId } : {}), ...(link ? { sourceUrl: link.sourceUrl } : {}), ...(extras?.force === true ? { force: true } : {}), ...(extras?.characterId !== undefined ? { characterId: extras.characterId } : {}), ...(extras?.worldBookId !== undefined ? { worldBookId: extras.worldBookId } : {}), ...(extras?.trigger !== undefined ? { trigger: extras.trigger } : {}), ...(extras?.recordIds !== undefined ? { recordIds: extras.recordIds } : {}), ...(extras?.token !== undefined ? { token: extras.token } : {}), ...(extras?.search !== undefined ? { search: extras.search } : {}), ...(extras?.script !== undefined ? { script: extras.script } : {}), ...(extras?.scriptId !== undefined ? { scriptId: extras.scriptId } : {}), ...(extras?.lastMessage !== undefined ? { lastMessage: extras.lastMessage } : {}), ...(extras?.keywords ? { keywords: extras.keywords } : {}) } satisfies JarRequest);
         } catch {
           if (detach(pending)) reject(new Error('Could not send this request to the JAR bridge. Try again.'));
         }

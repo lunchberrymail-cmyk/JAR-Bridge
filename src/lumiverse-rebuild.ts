@@ -54,7 +54,7 @@ function asArray(value: unknown): string[] {
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
 /** One World Info entry, with the same fields JAR's rebuild writes. */
-function buildEntry(raw: Record<string, unknown>, uid: number): Record<string, unknown> {
+export function worldInfoEntry(raw: Record<string, unknown>, uid: number): Record<string, unknown> {
   const constant = raw.constant === true;
   const probability = raw.probability === undefined || !finite(raw.probability) ? 100 : raw.probability <= 1 ? raw.probability * 100 : raw.probability;
   return {
@@ -81,7 +81,7 @@ export function parseRebuiltEntries(reply: string): Record<string, unknown>[] {
   const entries: Record<string, unknown>[] = [];
   for (const row of rows) {
     if (entries.length >= MAX_LOREBOOK_ENTRIES) break;
-    const entry = buildEntry(object(row), entries.length);
+    const entry = worldInfoEntry(object(row), entries.length);
     if (entry.content) entries.push(entry);
   }
   if (!entries.length) throw new Error('Your Lumiverse AI returned no lorebook entries. Try again, or switch to another model.');
