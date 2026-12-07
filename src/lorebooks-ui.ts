@@ -77,9 +77,10 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
   // Every lorebook and where it stands, shown beside the card name: closed books
   // are not part of the card, so they must be visible where the card is reviewed.
   const banner = el('div', 'jar-book-status'); banner.hidden = true; banner.setAttribute('role', 'status'); banner.setAttribute('aria-label', 'Lorebooks for this character');
+  const bannerSummary = el('p', 'jar-book-status-summary');
   const bannerRows = el('ul', '');
   const bannerGo = button('Lorebook details ↓', () => { root.scrollIntoView?.({ block: 'start', behavior: 'smooth' }); (pendingRebuilt() ? calloutButton : captureButton).focus?.({ preventScroll: true }); }, 'jar-link');
-  banner.append(bannerRows, bannerGo);
+  banner.append(bannerSummary, bannerRows, bannerGo);
   /** The character each imported book was attached to, by book key. Importing and attaching are tracked apart. */
   const attachedTo = new Map<string, ImportedCharacter>();
   /** An imported book still to be attached to the current target, if any. */
@@ -360,10 +361,20 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
       const attached = attachedTo.get(bookKey(book));
       return attached ? ['done', `Attached to ${attached.name}`] : imported.has(bookKey(book)) ? ['done', 'In World Info'] : undefined;
     };
+    const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
     const rows: [string, string, string][] = publicBooks.map(book => {
-      const from = book.source === 'rumotouchy' ? 'Found by rumotouchy' : 'Open';
+      const from = `${book.source === 'rumotouchy' ? 'Found by rumotouchy' : 'Open'} · ${count(book.entries.length, 'entry', 'entries')}`;
       return [book.title, ...(done(book) || (autoTried.has(bookKey(book)) ? ['partial', `${from} · not imported, use Import lorebook`] : ['open', `${from} · imports with the card`]))] as [string, string, string];
     });
+    // What was pulled, at a glance: books with their entries, and scripts that came with code.
+    const readyBooks = data.books.filter(book => book.kind === 'public' || book.kind === 'rebuilt');
+    const entries = readyBooks.reduce((sum, book) => sum + book.entries.length, 0);
+    const missingScripts = unavailable.filter(item => item.note.startsWith('Script') || item.note.startsWith('Only script')).length;
+    bannerSummary.textContent = [
+      `${count(readyBooks.length, 'lorebook')} (${count(entries, 'entry', 'entries')})`,
+      count(scripts.length, 'script') + ' pulled',
+      ...(missingScripts ? [`${missingScripts} not pulled`] : []),
+    ].join(' · ');
     const rebuilt = data.books.find(book => book.kind === 'rebuilt');
     const rebuiltDone = rebuilt && done(rebuilt);
     const [tone, state] = rebuiltDone ? [rebuiltDone[0], `Rebuilt · ${rebuiltDone[1]}`]

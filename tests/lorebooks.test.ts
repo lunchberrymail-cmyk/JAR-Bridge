@@ -502,7 +502,8 @@ describe('lorebook status beside the card', () => {
     for (const [input, tone, text] of states) {
       const ui = banner(toLorebooks(input)); ui.show('123-abc'); await settle();
       expect(ui.banner.hidden).toBe(false);
-      expect(rows(ui)).toEqual([['open', 'MENAGERIEOpen · imports with the card'], [tone, text]]);
+      expect(rows(ui)).toEqual([['open', 'MENAGERIEOpen · 2 entries · imports with the card'], [tone, text]]);
+      expect(ui.banner.querySelector('.jar-book-status-summary').textContent).toMatch(/^\d+ lorebooks? \(\d+ entr(y|ies)\) · 0 scripts pulled$/);
       ui.hide(); expect(ui.banner.hidden).toBe(true);
     }
   });
