@@ -131,6 +131,8 @@
 .jar-lorebook-rebuilt { border-left:3px solid #b9a0e8; padding-left:10px; }
 .jar-lorebook-trigger { display:flex; flex-direction:column; gap:10px; margin:0 0 4px; }
 .jar-lorebook-trigger[hidden] { display:none; }
+.jar-lorebook-connection { margin:0 0 4px; }
+.jar-lorebook-connection[hidden] { display:none; }
 .jar-lorebook-trigger textarea { resize:vertical; min-height:64px; }
 .jar-lorebook-sources>summary { color:#e7d2bd; font-size:12px; cursor:pointer; }
 .jar-lorebook-sources .jar-checkbox { padding:8px 0 0; }

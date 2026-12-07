@@ -1,6 +1,7 @@
 import type { SpindleAPI } from 'lumiverse-spindle-types';
 import { isRecordId, normalizeSummaries, object, toCardV2, type JarCardResult, type JarDeleteResult, type JarLinkResult, type JarRecordDetails, type JarResponse, type JarScriptsResult } from './jar-adapter';
 import { createJarTransport, JarStillRunningError, NO_LORE_TEXT, normalizeJarBase, type JarRoute } from './transport';
+import { createRebuildStore, lacksLoreText, rebuildConnection, parseRebuiltEntries, promptMessages, replyText, withSavedRebuild } from './lumiverse-rebuild';
 import { characterIdOf, loreTrigger, mergeEarlierCapture, toLorebooks, type JarLorebookAction, type JarLorebooksResult } from './lorebook-adapter';
 import { assertLinkedConversation, isChatId, toConversations, toHistory } from './conversation-adapter';
 import { characterPageUrl, parseJanitorLink } from './janitor-link';
@@ -9,7 +10,6 @@ import { createLinkIndex } from './link-index';
 import { registerUuidHost } from './uuid-host';
 import { createJanitorDirect } from './janitor-direct';
 import { createScriptHost } from './script-host';
-import { createRebuildStore, lacksLoreText, parseRebuiltEntries, promptMessages, replyText, withSavedRebuild } from './lumiverse-rebuild';
 import { createExtractionStore, extractCharacter, extraScripts, toExtraction, withExtraction } from './rumotouchy';
 import { hasScriptMacro, toScripts, withoutScriptMacros, withScriptMacro } from './script-source';
 import { createMyScripts } from './my-scripts';
@@ -17,6 +17,8 @@ import { createMyScripts } from './my-scripts';
 type Job = { id: string; cancelled: boolean; timer: ReturnType<typeof setTimeout>; abort: AbortController };
 /** A rebuild with the user's own AI can take minutes for a large lorebook. */
 const LONG_COMMANDS: Record<string, number> = { 'rebuild-lumiverse': 15 * 60_000, 'extract-rumotouchy': 10 * 60_000 };
+/** Room for a whole rebuilt lorebook; chat presets often allow far less. */
+const REBUILD_MAX_TOKENS = 8192;
 const requestChannel = 'jar_bridge:request';
 const responseChannel = 'jar_bridge:response';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -293,9 +295,15 @@ export function setupJarBackend(api: SpindleAPI): () => void {
             const rebuilt = withSavedRebuild(view.lorebooks, await rebuilds.load(view.target));
             return { ...view, lorebooks: withExtraction(rebuilt, await extractions.load(view.characterId)) };
           };
+          // Checked before the record is read: a capture saves before JAR frees its browser.
+          let jarIdle: boolean | undefined;
+          if (command === 'lorebooks' && request.idleCheck === true) {
+            try { jarIdle = object(await get({ kind: 'status' })).ready === true; } catch { jarIdle = undefined; }
+            if (!current()) return;
+          }
           const { lorebooks: before, target, characterId } = await read();
           if (!current()) return;
-          if (command === 'lorebooks') result = before;
+          if (command === 'lorebooks') result = jarIdle === undefined ? before : { ...before, jarIdle };
           else if (command === 'extract-rumotouchy') {
             // Sends only the character's public JanitorAI link to the third-party site.
             const found = await extractCharacter(api, characterId, { force: request.force === true, keywords: typeof request.keywords === 'string' ? request.keywords : '', current });
@@ -321,9 +329,11 @@ export function setupJarBackend(api: SpindleAPI): () => void {
             if (lacksLoreText(messages)) throw new Error(NO_LORE_TEXT);
             if (!await hasJarAccess(api, userId)) throw new Error('JAR Bridge can no longer verify access for your Lumiverse account.');
             if (!current()) return;
-            const reply = replyText(await api.generate.quiet({ type: 'quiet', messages, parameters: { temperature: 0.2 }, userId, signal: job.abort.signal }));
+            const connectionId = await rebuildConnection(api, userId, request.connectionId);
             if (!current()) return;
-            await rebuilds.save({ schemaVersion: 1, recordId: target, rebuiltAt: Date.now(), capturedAt: before.capturedAt, model: reply.model, entries: parseRebuiltEntries(reply.text) });
+            const answer = replyText(await api.generate.quiet({ type: 'quiet', messages, connection_id: connectionId, parameters: { temperature: 0.2, max_tokens: REBUILD_MAX_TOKENS }, userId, signal: job.abort.signal }));
+            if (!current()) return;
+            await rebuilds.save({ schemaVersion: 1, recordId: target, rebuiltAt: Date.now(), capturedAt: before.capturedAt, model: answer.model, entries: parseRebuiltEntries(answer.text) });
             if (!current()) return;
             result = { state: 'done', lorebooks: (await read()).lorebooks } satisfies JarLorebookAction;
           } else {
@@ -332,7 +342,7 @@ export function setupJarBackend(api: SpindleAPI): () => void {
             if (command === 'capture-lorebook' && !before.allowProxy) throw new Error('This character’s creator does not allow proxies, so JAR cannot capture its closed lorebook. Its public lorebooks can still be imported.');
             if (command === 'rebuild-lorebook' && !before.captured) throw new Error('Capture the closed lorebook in JAR first, then rebuild it.');
             let state: JarLorebookAction['state'] = 'done';
-            try { await get(command === 'capture-lorebook' ? { kind: 'capture', recordId: target, force: request.force === true, ...(request.trigger !== undefined ? { trigger: loreTrigger(request.trigger) } : {}) } : { kind: 'rebuild', recordId: target }); }
+            try { await get(command === 'capture-lorebook' ? { kind: 'capture', recordId: target, force: request.force === true || before.captured, ...(request.trigger !== undefined ? { trigger: loreTrigger(request.trigger) } : {}) } : { kind: 'rebuild', recordId: target }); }
             catch (error) { if (!(error instanceof JarStillRunningError)) throw error; state = 'running'; }
             if (!current()) return;
             result = { state, lorebooks: (await read()).lorebooks } satisfies JarLorebookAction;
@@ -391,6 +401,7 @@ export function setupJarBackend(api: SpindleAPI): () => void {
             catch (error) { if (!current() || !await hasJarAccess(api, userId)) throw error; failed.push(id); }
           }
           for (const [key, target] of captureTargets) if (deleted.includes(target)) captureTargets.delete(key);
+          for (const id of deleted) await rebuilds.remove(id);
           result = { deleted, failed } satisfies JarDeleteResult;
         } else if (command === 'card' || command === 'conversations' || command === 'history') {
           if (!isRecordId(request.recordId)) throw new Error('Choose a character from the JAR list.');

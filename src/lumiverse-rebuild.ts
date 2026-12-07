@@ -51,14 +51,16 @@ function asArray(value: unknown): string[] {
   if (Array.isArray(value)) return value.map(item => String(item).trim()).filter(Boolean);
   return typeof value === 'string' ? value.split(',').map(item => item.trim()).filter(Boolean) : [];
 }
+/** The first of several possible key fields that holds any keys (as JAR reads them). */
+const firstKeys = (...values: unknown[]): string[] => { for (const value of values) { const keys = asArray(value); if (keys.length) return keys; } return []; };
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
 /** One World Info entry, with the same fields JAR's rebuild writes. */
 export function worldInfoEntry(raw: Record<string, unknown>, uid: number): Record<string, unknown> {
   const constant = raw.constant === true;
-  const probability = raw.probability === undefined || !finite(raw.probability) ? 100 : raw.probability <= 1 ? raw.probability * 100 : raw.probability;
+  const probability = raw.probability === undefined || !finite(raw.probability) ? 100 : Math.min(100, Math.max(0, raw.probability <= 1 ? raw.probability * 100 : raw.probability));
   return {
-    uid, key: asArray(raw.key ?? raw.keys ?? raw.keywords), keysecondary: asArray(raw.keysecondary ?? raw.secondary_keys ?? raw.keySecondary),
+    uid, key: firstKeys(raw.key, raw.keys, raw.keywords), keysecondary: firstKeys(raw.keysecondary, raw.secondary_keys, raw.keySecondary),
     comment: String(raw.comment || raw.title || raw.name || raw.category || `Entry ${uid}`).trim().slice(0, 300),
     content: String(raw.content || raw.text || '').trim(), constant, selective: !constant,
     order: finite(raw.order) ? raw.order : finite(raw.priority) ? raw.priority : finite(raw.insertion_order) ? raw.insertion_order : 100,
@@ -94,6 +96,19 @@ export function replyText(value: unknown): { text: string; model: string } {
   const text = typeof result.content === 'string' ? result.content : typeof value === 'string' ? value : '';
   if (!text.trim()) throw new Error('Your Lumiverse AI returned an empty reply. Check the connection you chat with, then try again.');
   return { text, model: typeof result.model === 'string' ? result.model.slice(0, 120) : '' };
+}
+
+/**
+ * The connection the rebuild runs on. Lumiverse's quiet generation without an id
+ * only finds a connection marked default, so the panel sends the user's active
+ * one; otherwise the default, then the first connection the user has.
+ */
+export async function rebuildConnection(api: Pick<SpindleAPI, 'connections'>, userId: string, requested: unknown): Promise<string> {
+  const list = await api.connections.list(userId);
+  if (typeof requested === 'string' && list.some(connection => connection.id === requested)) return requested;
+  const chosen = list.find(connection => connection.is_default) ?? list[0];
+  if (!chosen) throw new Error('Add an AI connection in Lumiverse first, then rebuild.');
+  return chosen.id;
 }
 
 /**

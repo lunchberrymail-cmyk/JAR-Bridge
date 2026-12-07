@@ -19,7 +19,7 @@ export function normalizeJarBase(value?: string): string {
   return `http://${hostname}:${port}`;
 }
 
-export type JarRoute = { kind: 'version' } | { kind: 'captures' } | { kind: 'card'; recordId: string } | { kind: 'history'; chatId: string }
+export type JarRoute = { kind: 'version' } | { kind: 'status' } | { kind: 'captures' } | { kind: 'card'; recordId: string } | { kind: 'history'; chatId: string }
   | { kind: 'inspect'; sourceUrl: string } | { kind: 'link-chat'; sourceUrl: string }
   | { kind: 'capture'; recordId: string; force: boolean; trigger?: JarLoreTrigger } | { kind: 'rebuild'; recordId: string; fromRaw?: boolean }
   /** The exact prompt JAR's rebuild would send, without calling JAR's LLM. */
@@ -35,7 +35,7 @@ export class JarStillRunningError extends Error {
   constructor() { super('JAR is still working on this lorebook.'); this.name = 'JarStillRunningError'; }
 }
 /** JAR's capture had no closed-lorebook text, even in its full captured prompt. */
-export const NO_LORE_TEXT = 'JAR’s capture has no closed-lorebook text to rebuild. The trigger message probably matched none of its keywords. Capture the closed lorebook again and add names, places or other words from the character to the trigger, then rebuild. If that keeps happening, update JAR.';
+export const NO_LORE_TEXT = 'JAR’s capture has no closed-lorebook entries to rebuild. The trigger message probably matched none of their keywords. Capture the closed lorebook again and add names, places or other words from the character to the trigger, then rebuild.';
 const LLM_SETTINGS_HELP = 'Check the extraction LLM in JAR’s ⚙ Settings (address, API key and model), then try again, or use Rebuild with Lumiverse’s AI instead.';
 
 const JSON_CONTENT_TYPE = /\bapplication\/(?:[\w.-]+\+)?json\b/i;
@@ -72,6 +72,7 @@ function knownJarError(response: Record<string, unknown>, route: JarRoute): stri
   if (route.kind === 'rebuild') {
     if (/\bLLM\s+is\s+not\s+configured\b/i.test(detail)) return `JAR has no extraction LLM set up. ${LLM_SETTINGS_HELP}`;
     if (/\bExtraction\s+LLM\s+HTTP\s+(?:401|403)\b/i.test(detail)) return `JAR’s extraction LLM rejected its API key. ${LLM_SETTINGS_HELP}`;
+    if (route.fromRaw && /\bmodel\s+produced\s+no\s+entries\b/i.test(detail)) return NO_LORE_TEXT;
     if (/\bExtraction\s+LLM\b|\bparse\s+JSON\s+from\s+the\s+model\b|\bmodel\s+produced\s+no\s+entries\b/i.test(detail)) return `JAR’s extraction LLM did not return a usable lorebook. Try again, or choose a different model. ${LLM_SETTINGS_HELP}`;
     if (/\bno\s+lorebook\s+text\b/i.test(detail)) return NO_LORE_TEXT;
   }
@@ -107,6 +108,8 @@ export function createJarTransport(api: Pick<SpindleAPI, 'permissions' | 'cors'>
     if (!granted.includes('cors_proxy')) throw new Error('Allow Local JAR connection in this extension’s permissions, then try again.');
     let path: string; let body: string | undefined;
     if (route.kind === 'version') path = '/api/version';
+    // JAR answers ready:false at once while its browser is busy with a capture.
+    else if (route.kind === 'status') path = '/api/status';
     else if (route.kind === 'captures') path = '/api/captures';
     else if ((route.kind === 'card' || route.kind === 'delete') && isRecordId(route.recordId)) path = `/api/captures/${encodeURIComponent(route.recordId)}`;
     else if (route.kind === 'history' && isChatId(route.chatId)) { path = '/api/chat-export'; body = JSON.stringify({ chat: route.chatId }); }
@@ -137,8 +140,9 @@ export function createJarTransport(api: Pick<SpindleAPI, 'permissions' | 'cors'>
     const response = object(result);
     if (response.status === 404 && route.kind === 'card') throw new Error('This character is no longer in JAR. Refresh the list.');
     const known = typeof response.status === 'number' && (response.status < 200 || response.status > 299) ? knownJarError(response, route) : undefined;
-    // JAR's separator can strip all the closed lore (advanced or script lorebooks).
-    // Its full captured prompt still holds it, and JAR's LLM can pick it out.
+    // JAR's separator can strip all the closed lore (advanced or script lorebooks,
+    // or lore it mistook for the card). Its full captured prompt still holds it,
+    // and JAR's LLM can pick the entries out of that.
     if (known === NO_LORE_TEXT && route.kind === 'rebuild' && !route.fromRaw) return request({ ...route, fromRaw: true });
     if (typeof response.status !== 'number' || response.status < 200 || response.status > 299) throw new Error(known || (route.kind === 'history'
       ? `JAR could not load this conversation through the connection. ${HISTORY_FILE_HELP}`

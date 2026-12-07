@@ -40,6 +40,16 @@ describe('JAR lorebook adapter', () => {
     const result = toLorebooks({ id: '123-abc', meta: { allow_proxy: false }, payload: null, publicLorebooks: [{ title: 'Closed', accessible: false }] });
     expect(result).toMatchObject({ allowProxy: false, captured: false, capturedAt: 0, rebuiltAt: 0, closedTitles: ['Closed'], books: [] });
   });
+  test('tells whether the trigger message unlocked anything, without returning the prompts', () => {
+    const prompt = (system: string) => ({ messages: [{ role: 'system', content: system }, { role: 'user', content: 'hi' }] });
+    const fired = toLorebooks(record({ probePayload: prompt('CARD PRIVATE'), payload: prompt('CARD PRIVATE\n[Venderholm lore]') }));
+    expect(fired.loreFired).toBe(true);
+    const nothing = toLorebooks(record({ probePayload: prompt('CARD PRIVATE'), payload: prompt('CARD PRIVATE ') }));
+    expect(nothing.loreFired).toBe(false);
+    expect(JSON.stringify([fired, nothing])).not.toContain('PRIVATE');
+    expect(toLorebooks(record()).loreFired).toBeUndefined();
+    expect(toLorebooks(record({ payload: null, probePayload: prompt('x') })).loreFired).toBeUndefined();
+  });
   test('native payload carries only name, description and entries', () => {
     expect(Object.keys(nativeLorebook(toLorebooks(record()).books[0]))).toEqual(['name', 'description', 'entries']);
   });
@@ -81,6 +91,10 @@ describe('JAR lorebook transport', () => {
     expect(bodies).toEqual(['{"id":"123-abc"}', '{"id":"123-abc","fromRaw":true}']);
     const never = createJarTransport({ permissions: { getGranted: async () => ['cors_proxy'] }, cors: async () => response({ error: 'No lorebook text to extract from.' }, 500) } as any, 'http://localhost', { current: () => true });
     await expect(never({ kind: 'rebuild', recordId: '123-abc' })).rejects.toThrow('add names, places');
+    // From the full prompt, "no entries" means the capture held no closed lore.
+    let call = 0;
+    const empty = createJarTransport({ permissions: { getGranted: async () => ['cors_proxy'] }, cors: async () => response({ error: ++call === 1 ? 'No lorebook text to extract from.' : 'The model produced no entries.' }, 500) } as any, 'http://localhost', { current: () => true });
+    await expect(empty({ kind: 'rebuild', recordId: '123-abc' })).rejects.toThrow('add names, places');
   });
   test('a proxy timeout on capture or rebuild means JAR is still running; other routes keep the error', async () => {
     const api: any = { permissions: { getGranted: async () => ['cors_proxy'] }, cors: async () => { throw new Error('Request timed out after 30000ms PRIVATE'); } };
@@ -110,6 +124,18 @@ describe('JAR lorebook backend commands', () => {
     expect(f.calls.map(call => call.url)).toEqual(['http://127.0.0.1:4577/api/captures/123-abc']);
     expect(f.replies[0].result.books).toHaveLength(2); expect(JSON.stringify(f.replies)).not.toContain('PRIVATE');
   });
+  test('while waiting on a capture, lorebooks also says whether JAR’s browser is free', async () => {
+    let ready = false;
+    const f = fixture({ cors: async url => url.endsWith('/api/status') ? response({ ready, loggedIn: ready }) : response(record()) });
+    f.send({ id: 's1', command: 'lorebooks', recordId: '123-abc', idleCheck: true }); await wait(); await wait();
+    expect(f.calls.map(call => call.url.replace('http://127.0.0.1:4577', ''))).toEqual(['/api/status', '/api/captures/123-abc']);
+    expect(f.replies[0].result.jarIdle).toBe(false);
+    ready = true;
+    f.send({ id: 's2', command: 'lorebooks', recordId: '123-abc', idleCheck: true }); await wait(); await wait();
+    expect(f.replies[1].result.jarIdle).toBe(true);
+    f.send({ id: 's3', command: 'lorebooks', recordId: '123-abc' }); await wait(); await wait();
+    expect(f.replies[2].result.jarIdle).toBeUndefined();
+  });
   test('a capture that outlasts the proxy reports running with the latest record', async () => {
     const f = fixture({ cors: async url => url.endsWith('/api/capture') ? Promise.reject(new Error('Request timed out after 30000ms')) : response(record()) });
     f.send({ id: 'c1', command: 'capture-lorebook', recordId: '123-abc', force: true }); await wait(); await wait();
@@ -124,6 +150,11 @@ describe('JAR lorebook backend commands', () => {
     expect(Object.keys(sent.trigger).sort()).toEqual(['card', 'custom', 'customText', 'greetings', 'lorebookNames', 'savedDefault', 'scenario', 'siteDescription']);
     expect(sent.trigger).toMatchObject({ custom: true, card: true, scenario: false, siteDescription: true });
     expect(sent.trigger.customText.startsWith('Thornwood x')).toBe(true); expect(sent.trigger.customText).toHaveLength(20_000);
+  });
+  test('capturing again always runs the new trigger, even if the panel thought nothing was captured', async () => {
+    const f = fixture({ cors: async url => url.endsWith('/api/capture') ? response({}) : response(record()) });
+    f.send({ id: 't3', command: 'capture-lorebook', recordId: '123-abc', trigger: { customText: 'Thornwood' } }); await wait(); await wait();
+    expect(JSON.parse(f.calls.find(call => call.url.endsWith('/api/capture'))!.options.body).force).toBe(true);
   });
   test('capture with no trigger source and no words is refused before calling JAR', async () => {
     const f = fixture({ cors: async url => url.endsWith('/api/capture') ? response({}) : response(record()) });
@@ -207,6 +238,20 @@ describe('lorebook panel', () => {
     const sent = p.requests.find(r => r.command === 'capture-lorebook');
     expect(sent).toMatchObject({ recordId: '123-abc', force: true });
     expect(p.ui.root.textContent).toContain('Captured. Rebuild it');
+  });
+
+  test('a capture that JAR gives up on is reported as failed, not waited on for 10 minutes', async () => {
+    let reads = 0;
+    const p = panel(request => {
+      if (request.command === 'lorebooks') { reads++; return { result: { ...toLorebooks(record()), ...(request.idleCheck ? { jarIdle: reads > 3 } : {}) } }; }
+      if (request.command === 'capture-lorebook') return { result: { state: 'running', lorebooks: toLorebooks(record()) } };
+    });
+    p.ui.show('123-abc'); await settle();
+    p.button('Capture again…')!.click(); await settle();
+    p.button('Yes, capture')!.click(); for (let i = 0; i < 15; i++) await settle();
+    expect(p.requests.filter(r => r.command === 'lorebooks' && r.idleCheck === true).length).toBeGreaterThan(0);
+    expect(p.ui.root.textContent).toContain('JAR stopped without saving a capture');
+    expect(p.ui.root.querySelector<HTMLElement>('.jar-lorebook-wait')!.hidden).toBe(true);
   });
 
   test('importing the character card imports and attaches its public books, not the rebuilt one', async () => {

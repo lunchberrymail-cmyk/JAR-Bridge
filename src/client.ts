@@ -6,7 +6,7 @@ import { characterPageUrl, parseJanitorLink, type JanitorLink } from './janitor-
 type Command = Exclude<JarRequest['command'], 'cancel'>;
 type Result = JarResponse['result'];
 type Context = Pick<SpindleFrontendContext, 'sendToBackend' | 'onBackendMessage'>;
-export type RequestExtras = Pick<JarRequest, 'force' | 'characterId' | 'worldBookId' | 'trigger' | 'recordIds' | 'token' | 'search' | 'script' | 'scriptId' | 'lastMessage' | 'keywords'>;
+export type RequestExtras = Pick<JarRequest, 'force' | 'characterId' | 'worldBookId' | 'trigger' | 'recordIds' | 'token' | 'search' | 'script' | 'scriptId' | 'lastMessage' | 'keywords' | 'idleCheck' | 'connectionId'>;
 type Pending = {
   id: string;
   command: Command;
@@ -102,6 +102,8 @@ function isLorebooks(value: unknown, recordId?: string): boolean {
   return !!result && isRecordId(result.recordId) && result.recordId === recordId && typeof result.allowProxy === 'boolean' && typeof result.captured === 'boolean'
     && typeof result.capturedAt === 'number' && typeof result.rebuiltAt === 'number' && Array.isArray(result.closedTitles)
     && (result.earlierRecordId === undefined || isRecordId(result.earlierRecordId))
+    && (result.loreFired === undefined || typeof result.loreFired === 'boolean')
+    && (result.jarIdle === undefined || typeof result.jarIdle === 'boolean')
     && (result.scripts === undefined || (Array.isArray(result.scripts) && result.scripts.every(item => typeof object(item)?.title === 'string' && typeof object(item)?.id === 'string')))
     && Array.isArray(result.books) && result.books.every(item => {
       const book = object(item);
@@ -214,7 +216,7 @@ export function createJarClient(ctx: Context): {
         };
         active = pending;
         try {
-          ctx.sendToBackend({ type: 'jar_bridge:request', id: pending.id, command, baseUrl, ...(recordId !== undefined ? { recordId } : {}), ...(chatId !== undefined ? { chatId } : {}), ...(link ? { sourceUrl: link.sourceUrl } : {}), ...(extras?.force === true ? { force: true } : {}), ...(extras?.characterId !== undefined ? { characterId: extras.characterId } : {}), ...(extras?.worldBookId !== undefined ? { worldBookId: extras.worldBookId } : {}), ...(extras?.trigger !== undefined ? { trigger: extras.trigger } : {}), ...(extras?.recordIds !== undefined ? { recordIds: extras.recordIds } : {}), ...(extras?.token !== undefined ? { token: extras.token } : {}), ...(extras?.search !== undefined ? { search: extras.search } : {}), ...(extras?.script !== undefined ? { script: extras.script } : {}), ...(extras?.scriptId !== undefined ? { scriptId: extras.scriptId } : {}), ...(extras?.lastMessage !== undefined ? { lastMessage: extras.lastMessage } : {}), ...(extras?.keywords ? { keywords: extras.keywords } : {}) } satisfies JarRequest);
+          ctx.sendToBackend({ type: 'jar_bridge:request', id: pending.id, command, baseUrl, ...(recordId !== undefined ? { recordId } : {}), ...(chatId !== undefined ? { chatId } : {}), ...(link ? { sourceUrl: link.sourceUrl } : {}), ...(extras?.force === true ? { force: true } : {}), ...(extras?.characterId !== undefined ? { characterId: extras.characterId } : {}), ...(extras?.worldBookId !== undefined ? { worldBookId: extras.worldBookId } : {}), ...(extras?.trigger !== undefined ? { trigger: extras.trigger } : {}), ...(extras?.recordIds !== undefined ? { recordIds: extras.recordIds } : {}), ...(extras?.token !== undefined ? { token: extras.token } : {}), ...(extras?.search !== undefined ? { search: extras.search } : {}), ...(extras?.script !== undefined ? { script: extras.script } : {}), ...(extras?.scriptId !== undefined ? { scriptId: extras.scriptId } : {}), ...(extras?.lastMessage !== undefined ? { lastMessage: extras.lastMessage } : {}), ...(extras?.keywords ? { keywords: extras.keywords } : {}), ...(extras?.idleCheck === true ? { idleCheck: true } : {}), ...(extras?.connectionId !== undefined ? { connectionId: extras.connectionId } : {}) } satisfies JarRequest);
         } catch {
           if (detach(pending)) reject(new Error('Could not send this request to the JAR bridge. Try again.'));
         }

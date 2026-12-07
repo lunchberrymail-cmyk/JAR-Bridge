@@ -24,6 +24,8 @@ describe('reading the AI reply like JAR does', () => {
     expect(entries[0]).toMatchObject({ uid: 0, selective: true, constant: false, probability: 100, keysecondary: [] });
     expect(parseRebuiltEntries('[{"key":"a","content":"b"}]')).toHaveLength(1);
     expect(parseRebuiltEntries('{"entries":{"0":{"key":["a"],"content":"b"}}}')).toHaveLength(1);
+    // An empty "key" falls through to "keys", as in JAR; probability stays 0–100.
+    expect(parseRebuiltEntries('[{"key":"","keys":["Venderholm"],"probability":250,"content":"b"}]')[0]).toMatchObject({ key: ['Venderholm'], probability: 100 });
   });
   test('says clearly when the reply is unusable', () => {
     expect(() => parseRebuiltEntries('Sorry, I cannot help with that.')).toThrow('did not return a usable lorebook');
@@ -64,7 +66,7 @@ describe('showing a saved Lumiverse rebuild', () => {
 });
 
 describe('rebuilding through the backend', () => {
-  function backend(options: { granted?: string[]; reply?: unknown; preview?: (url: string) => unknown } = {}) {
+  function backend(options: { granted?: string[]; reply?: unknown; preview?: (url: string) => unknown; connections?: { id: string; is_default: boolean }[] } = {}) {
     const files = new Map<string, string>();
     let handler: (payload: unknown, userId: string, sessionId?: string) => void = () => {};
     const replies: any[] = [], calls: string[] = [], generations: any[] = [];
@@ -79,6 +81,7 @@ describe('rebuilding through the backend', () => {
       users: { getRole: async () => 'user' },
       permissions: { getGranted: async () => options.granted ?? ['cors_proxy', 'generation'] },
       cors: async (url: string, request: any) => { calls.push(`${request.method} ${url}`); return url.endsWith('/api/extract-preview') ? (options.preview?.(url) ?? json({ messages: [{ role: 'system', content: 'Rebuild rules' }, { role: 'user', content: 'CLOSED LORE TEXT' }] })) : json(record); },
+      connections: { list: async () => options.connections ?? [{ id: 'conn-a', is_default: false }, { id: 'conn-b', is_default: true }] },
       generate: { quiet: async (input: any) => { generations.push(input); return options.reply ?? { content: MODEL_REPLY, model: 'deepseek-v4-flash' }; } },
       onFrontendMessage: (fn: typeof handler) => { handler = fn; return () => {}; },
       sendToFrontend: (payload: unknown) => { replies.push(payload); },
@@ -97,7 +100,7 @@ describe('rebuilding through the backend', () => {
     expect(f.calls).toContain('POST http://127.0.0.1:4577/api/extract-preview');
     expect(f.calls.some(call => call.endsWith('/api/extract'))).toBe(false);
     expect(f.generations).toHaveLength(1);
-    expect(f.generations[0]).toMatchObject({ type: 'quiet', messages: [{ role: 'system', content: 'Rebuild rules' }, { role: 'user', content: 'CLOSED LORE TEXT' }], parameters: { temperature: 0.2 }, userId: 'owner' });
+    expect(f.generations[0]).toMatchObject({ type: 'quiet', messages: [{ role: 'system', content: 'Rebuild rules' }, { role: 'user', content: 'CLOSED LORE TEXT' }], connection_id: 'conn-b', parameters: { temperature: 0.2, max_tokens: 8192 }, userId: 'owner' });
     expect(f.generations[0].signal).toBeInstanceOf(AbortSignal);
     const book = reply.result.lorebooks.books.find((b: any) => b.kind === 'rebuilt');
     expect(book).toMatchObject({ title: 'Sex Module (rebuilt)', model: 'Lumiverse · deepseek-v4-flash' });
@@ -127,6 +130,25 @@ describe('rebuilding through the backend', () => {
     f.send({ id: 'e2', command: 'rebuild-lumiverse', recordId: '123-abc' });
     expect((await f.result('e2')).error).toContain('add names, places');
     expect(f.generations).toEqual([]);
+  });
+
+  test('runs on the active connection the panel sends, else the default, else the first', async () => {
+    const active = backend();
+    active.send({ id: 'c1', command: 'rebuild-lumiverse', recordId: '123-abc', connectionId: 'conn-a' });
+    expect((await active.result('c1')).error).toBeUndefined();
+    expect(active.generations[0].connection_id).toBe('conn-a');
+    const gone = backend();
+    gone.send({ id: 'c2', command: 'rebuild-lumiverse', recordId: '123-abc', connectionId: 'deleted' });
+    await gone.result('c2');
+    expect(gone.generations[0].connection_id).toBe('conn-b');
+    const noDefault = backend({ connections: [{ id: 'only-a', is_default: false }, { id: 'only-b', is_default: false }] });
+    noDefault.send({ id: 'c3', command: 'rebuild-lumiverse', recordId: '123-abc' });
+    await noDefault.result('c3');
+    expect(noDefault.generations[0].connection_id).toBe('only-a');
+    const none = backend({ connections: [] });
+    none.send({ id: 'c4', command: 'rebuild-lumiverse', recordId: '123-abc' });
+    expect((await none.result('c4')).error).toContain('Add an AI connection in Lumiverse');
+    expect(none.generations).toEqual([]);
   });
 
   test('needs the Generation permission and sends nothing without it', async () => {
@@ -165,17 +187,22 @@ test('the panel offers Rebuild with Lumiverse’s AI, asks for Generation, then 
   };
   globalThis.fetch = (async () => Response.json({ data: [] })) as any;
   const client = createJarClient(withHostUuid(ctx));
-  const ui = createLorebooks(ctx, { client, getBaseUrl: () => 'http://localhost:4577', onBusy() {} });
+  const ui = createLorebooks(ctx, { client, getBaseUrl: () => 'http://localhost:4577', onBusy() {}, listConnections: async () => [{ id: 'first-conn', name: 'Key', model: 'gemini', active: false }, { id: 'active-conn', name: 'Key (Copy)', model: 'deepseek', active: true }, { id: 'other-conn', name: 'Spare', model: '', active: false }] });
   document.body.append(ui.root); cleanups.push(() => { ui.destroy(); client.dispose(); dom.window.close(); });
   const button = (text: string) => [...ui.root.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === text && !node.hidden);
   ui.show('record-1'); await settle();
   expect(ui.root.textContent).toContain('with your Lumiverse AI or JAR’s LLM');
   button('Rebuild with Lumiverse’s AI…')!.click(); await settle();
-  expect(ui.root.textContent).toContain('the AI connection you chat with in Lumiverse');
+  expect(ui.root.textContent).toContain('the Lumiverse AI connection you choose below');
+  const picker = ui.root.querySelector<HTMLSelectElement>('.jar-lorebook-connection select')!;
+  expect(picker.closest('label')!.hidden).toBe(false);
+  expect([...picker.options].map(option => option.textContent)).toEqual(['Key · gemini', 'Key (Copy) · deepseek', 'Spare']);
+  expect(picker.value).toBe('active-conn');
+  picker.value = 'other-conn'; picker.dispatchEvent(new dom.window.Event('change'));
   expect(requests.some(r => r.command === 'rebuild-lumiverse')).toBe(false);
   button('Yes, rebuild')!.click(); for (let i = 0; i < 3; i++) await settle();
   expect(asked).toEqual([['generation']]);
-  expect(requests.filter(r => r.command === 'rebuild-lumiverse')).toEqual([expect.objectContaining({ recordId: 'record-1' })]);
+  expect(requests.filter(r => r.command === 'rebuild-lumiverse')).toEqual([expect.objectContaining({ recordId: 'record-1', connectionId: 'other-conn' })]);
   expect(ui.root.textContent).toContain('Rebuilt. Review the entries');
   expect(ui.root.textContent).toContain('Sex Module (rebuilt)');
 });

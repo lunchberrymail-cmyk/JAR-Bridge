@@ -190,7 +190,15 @@ export function setup(ctx: SpindleFrontendContext) {
       updateControls(); previewName.focus({ preventScroll: true }); preview.scrollIntoView?.({ block: 'start', behavior: 'auto' });
     } });
   linkPanel.append(janitorLogin.root);
-  const lorebooks = createLorebooks(ctx, { client, getBaseUrl: () => address.value.trim(), onBusy: value => { busy = value; updateControls(); renderList(); },
+  const lorebooks = createLorebooks(ctx, { client, getBaseUrl: () => address.value.trim(),
+    listConnections: async () => {
+      const connections = ctx.connections; if (!connections) return [];
+      let activeId: string | undefined;
+      try { activeId = connections.getActive?.().activeProfileId ?? undefined; } catch { activeId = undefined; }
+      // Credential-free summaries; older hosts ignore the kind and return LLM profiles.
+      const list = await connections.list({ kind: 'llm' }) as Array<{ id: string; name: string; model: string; active?: boolean }>;
+      return list.map(connection => ({ id: connection.id, name: connection.name, model: connection.model ?? '', active: activeId ? connection.id === activeId : connection.active === true }));
+    }, onBusy: value => { busy = value; updateControls(); renderList(); },
     // JAR saves each capture as its own record. Load the recovered card from it
     // directly: previewing the link again would make JAR add another record.
     importCard: () => { if (disposed || busy || mode !== 'archive' || !selected || imported || uncertain) return false; void runImport(); return true; },
