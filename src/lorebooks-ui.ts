@@ -12,14 +12,16 @@ const sourceLabels: Record<TriggerSource, string> = {
   card: 'Character card', siteDescription: 'Card description on JanitorAI', scenario: 'Scenario', greetings: 'First message(s)',
   lorebookNames: 'Lorebook names', savedDefault: 'JAR’s saved default trigger text',
 };
+export interface LumiverseConnection { id: string; name: string; model: string; active: boolean }
+
 export interface LorebookOptions {
   client: Client;
   getBaseUrl: () => string;
   /** Lorebook work shares the importer's single JAR request slot. */
   onBusy: (busy: boolean) => void;
   pollMs?: number;
-  /** The AI connection the user chats with, for Rebuild with Lumiverse's AI. */
-  getConnectionId?: () => string | undefined;
+  /** The user's AI connections, for Rebuild with Lumiverse's AI. The active one comes preselected. */
+  listConnections?: () => Promise<LumiverseConnection[]>;
   /** A capture for a hidden-definition character finished; the card can be read again. */
   onHiddenCardCaptured?: (recordId: string) => void;
   /** Import the previewed card when it can be; the importer then calls setCharacter. */
@@ -43,7 +45,7 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const confirmText: Record<Action, string> = {
   capture: 'JAR will open its signed-in JanitorAI browser, create a temporary chat with this character, send probe messages to trigger its lorebook entries, then delete the chat. Entries only appear when one of their keywords is in the trigger message, so add any words you expect to unlock more. Use a throwaway JanitorAI account for this, not your main one. The creator chose to keep this lorebook closed.',
   rebuild: 'JAR will send the captured lorebook text and this character’s card to the extraction LLM set in JAR’s ⚙ Settings. This uses that service’s quota or credit. The LLM infers trigger keywords, so review them after import.',
-  'rebuild-lumiverse': 'JAR Bridge will send the captured lorebook text and this character’s card to the AI connection you chat with in Lumiverse, using the same instructions as JAR’s rebuild. This uses that connection’s quota or credit and can take a few minutes for a large lorebook. The AI infers trigger keywords, so review them after import.',
+  'rebuild-lumiverse': 'JAR Bridge will send the captured lorebook text and this character’s card to the Lumiverse AI connection you choose below, using the same instructions as JAR’s rebuild. This uses that connection’s quota or credit and can take a few minutes for a large lorebook. The AI infers trigger keywords, so review them after import.',
 };
 
 /** Explicit lorebook import, capture and rebuild for the previewed JAR character. */
@@ -176,8 +178,27 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
     label.append(input, el('span', '', sourceLabels[source])); sources.append(label); sourceInputs[source] = input;
   }
   trigger.append(wordsLabel, sources);
+  // Which Lumiverse connection answers the rebuild. Hidden when none could be
+  // listed; the backend then uses the default connection, then the first.
+  const connectionField = el('label', 'jar-field jar-lorebook-connection'); connectionField.hidden = true;
+  const connectionSelect = el('select', 'jar-input');
+  connectionField.append(el('span', 'jar-label', 'AI connection'), connectionSelect);
+  let chosenConnection: string | undefined, connectionLoad = 0;
+  connectionSelect.addEventListener('change', () => { chosenConnection = connectionSelect.value || undefined; });
+  async function loadConnections() {
+    const load = ++connectionLoad;
+    let list: LumiverseConnection[] = [];
+    try { list = await options.listConnections?.() ?? []; } catch { list = []; }
+    if (disposed || load !== connectionLoad) return;
+    connectionSelect.replaceChildren(...list.map(connection => {
+      const option = el('option', '', connection.model ? `${connection.name} · ${connection.model}` : connection.name); option.value = connection.id; return option;
+    }));
+    const pick = list.find(connection => connection.id === chosenConnection) ?? list.find(connection => connection.active) ?? list[0];
+    if (pick) connectionSelect.value = pick.id;
+    connectionField.hidden = confirming !== 'rebuild-lumiverse' || list.length === 0;
+  }
   function connectionExtra() {
-    const connectionId = options.getConnectionId?.();
+    const connectionId = connectionSelect.options.length > 0 ? connectionSelect.value : '';
     return connectionId ? { connectionId } : undefined;
   }
   function triggerChoice(): JarLoreTrigger {
@@ -188,7 +209,7 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
   function resetTrigger() { words.value = ''; for (const source of loreTriggerSources) sourceInputs[source].checked = defaultLoreTrigger[source]; }
   const confirmYes = button('', () => { const action = confirming; confirming = undefined; if (action) void run(action); }, 'jar-button jar-primary');
   const confirmNo = button('Cancel', () => { confirming = undefined; render(); });
-  const confirmRow = el('div', 'jar-actions'); confirmRow.append(confirmNo, confirmYes); confirm.append(confirmMessage, trigger, confirmRow);
+  const confirmRow = el('div', 'jar-actions'); confirmRow.append(confirmNo, confirmYes); confirm.append(confirmMessage, trigger, connectionField, confirmRow);
   closed.append(closedTitle, closedText, closedActions, confirm);
   const waitRow = el('div', 'jar-lorebook-wait'); waitRow.hidden = true;
   const waitText = el('span', 'jar-help');
@@ -265,6 +286,7 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
     confirm.hidden = !confirming;
     if (confirming) { confirmMessage.textContent = (hiddenCard && confirming === 'capture' ? 'JAR also recovers the hidden character definition from this chat. ' : '') + confirmText[confirming]; confirmYes.textContent = confirming === 'capture' ? 'Yes, capture' : 'Yes, rebuild'; }
     trigger.hidden = confirming !== 'capture';
+    if (confirming !== 'rebuild-lumiverse') connectionField.hidden = true;
     words.disabled = locked; for (const source of loreTriggerSources) sourceInputs[source].disabled = locked;
     updateConfirm(); confirmNo.disabled = locked;
     waitRow.hidden = !waiting; stop.disabled = !waiting;
@@ -469,7 +491,7 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
     } catch (error) { if (!isAbort(error) && !disposed && token === lookup) message('Could not search your character library.', 'warning'); }
   }
 
-  function ask(action: Action) { if (disposed || busy || outerBusy || !data) return; confirming = action; render(); confirmYes.focus?.({ preventScroll: true }); }
+  function ask(action: Action) { if (disposed || busy || outerBusy || !data) return; confirming = action; render(); confirmYes.focus?.({ preventScroll: true }); if (action === 'rebuild-lumiverse') void loadConnections(); }
 
   async function run(action: Action) {
     if (disposed || busy || outerBusy || !recordId || !data) return;
