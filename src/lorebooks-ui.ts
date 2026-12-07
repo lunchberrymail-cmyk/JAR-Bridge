@@ -66,7 +66,7 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
 
   const root = el('section', 'jar-lorebooks'); root.hidden = true; root.setAttribute('aria-label', 'Lorebooks from JAR');
   const heading = el('h2', '', 'Lorebooks');
-  const intro = el('p', 'jar-help', 'Lorebooks and scripts JAR found for this character. Public lorebooks are imported and attached automatically when you import the character card, and scripts are turned on for it; you can also import lorebooks on their own.');
+  const intro = el('p', 'jar-help', 'Lorebooks and scripts found for this character. Public lorebooks are imported and attached automatically when you import the character card, and scripts are turned on for it; you can also import lorebooks on their own.');
   // Rebuilt books are not attached automatically, so they get their own prompt above the list.
   const callout = el('div', 'jar-lorebook-callout'); callout.hidden = true; callout.setAttribute('role', 'group'); callout.setAttribute('aria-label', 'Rebuilt lorebook');
   const calloutText = el('p', '');
@@ -459,7 +459,7 @@ export function createLorebooks(ctx: Pick<SpindleFrontendContext, 'permissions'>
   async function load() {
     if (disposed || busy || outerBusy || loading || !recordId) return;
     const token = ++generation, id = recordId;
-    loading = true; render(); message('Checking JAR for lorebooks…');
+    loading = true; render(); message('Checking for lorebooks…');
     try {
       const result = await options.client.request('lorebooks', options.getBaseUrl(), id) as JarLorebooksResult;
       if (disposed || token !== generation) return;

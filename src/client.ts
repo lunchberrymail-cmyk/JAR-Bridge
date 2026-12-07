@@ -29,7 +29,7 @@ export class CancelledError extends Error {
 let clientSequence = 0;
 const TIMEOUT_MS = 90_000;
 /** Slightly longer than the backend's own limit, so its message arrives first. */
-const LONG_TIMEOUT_MS: Partial<Record<Command, number>> = { 'rebuild-lumiverse': 15 * 60_000 + 30_000, 'extract-rumotouchy': 10 * 60_000 + 30_000 };
+const LONG_TIMEOUT_MS: Partial<Record<Command, number>> = { 'rebuild-lumiverse': 15 * 60_000 + 30_000, 'extract-rumotouchy': 10 * 60_000 + 30_000, 'rumo-preview': 10 * 60_000 + 30_000 };
 const GENERIC_ERROR = 'JAR could not complete this request. Check JAR and try again.';
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -54,6 +54,7 @@ function isResult(value: unknown, pending: Pending): value is NonNullable<Result
       && result.scripts.every(item => { const row = object(item); return !!row && typeof row.id === 'string' && typeof row.title === 'string' && typeof row.source === 'string'; });
   }
   if (pending.command === 'script-test') return typeof result.personality === 'string' && typeof result.scenario === 'string' && Array.isArray(result.errors) && result.errors.every(item => typeof item === 'string');
+  if (pending.command === 'rumo-preview') return isCardResult(result) && typeof result.recordId === 'string' && /^rumo-[0-9a-f-]{36}$/.test(result.recordId);
   if (pending.command === 'direct-preview') return isCardResult(result) && typeof result.recordId === 'string' && /^jai-[0-9a-f-]{36}$/.test(result.recordId);
   if (pending.command === 'direct-save' || pending.command === 'direct-status' || pending.command === 'direct-clear') {
     return typeof result.saved === 'boolean' && (result.expiresAt === undefined || typeof result.expiresAt === 'number')

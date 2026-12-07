@@ -1,7 +1,8 @@
 import type { SpindleAPI } from 'lumiverse-spindle-types';
-import { object } from './jar-adapter';
 import { MAX_LOREBOOK_ENTRIES, worldInfoEntries, type JarLorebook, type JarLorebooksResult } from './lorebook-adapter';
 import { worldInfoEntry } from './lumiverse-rebuild';
+import { toDirectCard } from './janitor-direct';
+import { cardMetadata, object, type JarCardResult } from './jar-adapter';
 import { MAX_SCRIPTS, MAX_SCRIPT_SOURCE, type JanitorScript } from './script-source';
 
 /**
@@ -18,7 +19,7 @@ const MAX_KEYWORDS = 2000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface ExtractedBook { id: string; title: string; entries: Record<string, unknown>[] }
-export interface SavedExtraction { schemaVersion: 1; characterId: string; extractedAt: number; books: ExtractedBook[]; scripts: JanitorScript[] }
+export interface SavedExtraction { schemaVersion: 1; characterId: string; extractedAt: number; name?: string; books: ExtractedBook[]; scripts: JanitorScript[] }
 
 const text = (value: unknown, limit: number) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 
@@ -87,7 +88,8 @@ export function toExtraction(result: Record<string, unknown>, characterId: strin
     scripts.push({ id: text(script.id, 120) || String(scripts.length), title: text(script.title, 200) || 'Untitled script', source });
     if (scripts.length >= MAX_SCRIPTS) break;
   }
-  return { schemaVersion: 1, characterId: characterId.toLowerCase(), extractedAt, books: [...books.values()], scripts };
+  const name = text(result.name, 500) || text(result.display_title, 500);
+  return { schemaVersion: 1, characterId: characterId.toLowerCase(), extractedAt, ...(name ? { name } : {}), books: [...books.values()], scripts };
 }
 
 /** Kept per JanitorAI character, so every JAR record of it shows the result. */
@@ -105,7 +107,8 @@ export function createExtractionStore(api: Pick<SpindleAPI, 'storage'>) {
         });
         const scripts = (Array.isArray(stored.scripts) ? stored.scripts : []).map(object).flatMap(script => typeof script.source === 'string' && script.source.length <= MAX_SCRIPT_SOURCE
           ? [{ id: text(script.id, 120), title: text(script.title, 200) || 'Untitled script', source: script.source }] : []).slice(0, MAX_SCRIPTS);
-        return { schemaVersion: 1, characterId: characterId.toLowerCase(), extractedAt: stored.extractedAt, books, scripts };
+        const name = text(stored.name, 500);
+        return { schemaVersion: 1, characterId: characterId.toLowerCase(), extractedAt: stored.extractedAt, ...(name ? { name } : {}), books, scripts };
       } catch { return undefined; }
     },
     async save(extraction: SavedExtraction) {
@@ -145,4 +148,56 @@ export function withExtraction(lorebooks: JarLorebooksResult, saved: SavedExtrac
     entries, model: EXTRACTOR_NAME, rebuiltAt: saved.extractedAt,
   };
   return { ...withScripts, rebuiltAt: saved.extractedAt, books: [...withScripts.books.filter(item => item.kind !== 'rebuilt'), book] };
+}
+
+/** Cards read through the site have no JAR record; their ID names the character. */
+export const RUMO_PREFIX = 'rumo-';
+export function rumoRecordId(characterId: string): string { return `${RUMO_PREFIX}${characterId.toLowerCase()}`; }
+export function rumoCharacterId(recordId: unknown): string {
+  return typeof recordId === 'string' && recordId.startsWith(RUMO_PREFIX) && UUID.test(recordId.slice(RUMO_PREFIX.length)) ? recordId.slice(RUMO_PREFIX.length).toLowerCase() : '';
+}
+
+/** The avatar from JanitorAI's image hosts only, as a data URL. */
+export async function rumoAvatar(api: Pick<SpindleAPI, 'cors'>, value: unknown): Promise<string | undefined> {
+  let url: URL;
+  try { url = new URL(String(value)); } catch { return undefined; }
+  if (url.protocol !== 'https:' || !/(^|\.)(janitorai\.com|b-cdn\.net)$/i.test(url.hostname)) return undefined;
+  try {
+    const response = object(await api.cors(url.href, { method: 'GET', responseType: 'arraybuffer', mediaType: 'image' }));
+    const type = String(object(response.headers)['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    if (response.status !== 200 || typeof response.body !== 'string' || !/^image\/(?:png|jpeg|webp)$/.test(type)) return undefined;
+    return `data:${type};base64,${response.body}`;
+  } catch { return undefined; }
+}
+
+/** The site's character as a card, including a definition the creator hid. */
+export function toRumoCard(found: Record<string, unknown>, characterId: string, avatarDataUrl?: string): JarCardResult {
+  const strings = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+  const meta = { name: text(found.name, 500) || text(found.display_title, 500), personality: found.personality, scenario: found.scenario,
+    first_messages: [text(found.first_message, 200_000), ...strings(found.alternate_greetings)], example_dialogs: found.example_dialogs,
+    description: found.creator_notes_html, custom_tags: found.tags, creator_name: found.creator_name, showdefinition: found.showdefinition };
+  let card: JarCardResult;
+  try { card = toDirectCard(meta, characterId.toLowerCase(), avatarDataUrl); }
+  catch { throw new Error('The rumotouchy extractor returned no definition for this character.'); }
+  const data = card.card.data;
+  data.system_prompt = typeof found.system_prompt === 'string' ? found.system_prompt : '';
+  data.post_history_instructions = typeof found.post_history_instructions === 'string' ? found.post_history_instructions : '';
+  data.extensions = cardMetadata({ ...data.extensions, jar_bridge: { source: 'janitorai', rumotouchy: true, ...(text(found.creator_name, 200) ? { creator_name: text(found.creator_name, 200) } : {}) } }) as Record<string, unknown>;
+  return { ...card, recordId: rumoRecordId(characterId), ...(avatarDataUrl ? {} : { warnings: ['The avatar could not be downloaded. The card can still be imported.'] }) };
+}
+
+/**
+ * Every book the site found, as books that import and attach with the card.
+ * Books that are the lore of a script the bridge runs are left out, so nothing
+ * is added twice.
+ */
+export function rumoLorebooks(saved: SavedExtraction): JarLorebooksResult {
+  const scriptIds = new Set(saved.scripts.map(script => script.id));
+  const books: JarLorebook[] = saved.books.filter(book => !scriptIds.has(book.id)).map(book => ({
+    key: `rumo:${book.id}`, kind: 'public', title: book.title,
+    description: `From the ${EXTRACTOR_NAME}. Keywords were guessed from the entries and closed books may be incomplete; very general keywords may fire too often.`,
+    entries: book.entries,
+  }));
+  return { recordId: rumoRecordId(saved.characterId), characterName: saved.name || 'Character', allowProxy: true, captured: false, capturedAt: 0, rebuiltAt: 0, closedTitles: [], books,
+    ...(saved.scripts.length ? { scripts: saved.scripts.map(({ id, title }) => ({ id, title })) } : {}) };
 }

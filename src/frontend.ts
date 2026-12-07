@@ -96,7 +96,10 @@ export function setup(ctx: SpindleFrontendContext) {
   const clearLink = button('Clear', () => { if (disposed || busy) return; generation++; client.cancel(); sourceLink.value = ''; resetSelection(); message(''); updateControls(); sourceLink.focus({ preventScroll: true }); }, 'jar-button');
   clearLink.setAttribute('aria-label', 'Clear the link field');
   const sourceRow = el('div', 'jar-connect'); sourceRow.append(sourceField, loadLink, clearLink);
-  linkPanel.append(sourceRow, el('p', 'jar-help', 'JAR must be running and signed in on the computer hosting Lumiverse. Phone or tablet without JAR? Use a downloaded card file; the Help guide explains how.'));
+  // The rumotouchy extractor reads the whole character, its lorebooks and scripts without JAR.
+  const rumoButton = button('Get card, lorebooks and scripts from rumotouchy', () => { void previewRumo(); }, 'jar-button');
+  const rumoBox = el('div', 'jar-rumo'); rumoBox.append(rumoButton, el('p', 'jar-help', 'No JAR needed. Sends only the character link to extractor.rumotouchy.top, a third-party site not run by JAR or Lumiverse. It reads the card (hidden definitions too), all lorebooks and script code with its own JanitorAI accounts, usually in 1–3 minutes. Keywords of closed lorebooks are guessed, and some books may be incomplete.'));
+  linkPanel.append(sourceRow, el('p', 'jar-help', 'Preview link needs JAR running and signed in on the computer hosting Lumiverse. Without JAR, use rumotouchy below or a downloaded card file.'), rumoBox);
   const advancedAddress = el('details', 'jar-address-details'); advancedAddress.append(el('summary', '', 'Change JAR address'), addressField);
   const connectionHint = el('p', 'jar-help', 'Load cards already stored by this copy of JAR. A fresh download may have no saved cards yet.');
   const openJarHint = el('p', 'jar-help', 'Using Lumiverse from another device? Connect still reads JAR on the server computer. Open JAR’s 127.0.0.1 link on that computer; the link opens the device you are currently using.');
@@ -248,7 +251,7 @@ export function setup(ctx: SpindleFrontendContext) {
   function updateControls() {
     if (disposed) return;
     for (const node of [address, connect, loadSaved, refresh, search, choose, fileInput, archiveTab, fileTab, historyTab, scriptsTab, noAvatarInput, sourceLink]) node.disabled = busy;
-    loadLink.disabled = busy || !sourceLink.value.trim(); clearLink.disabled = busy || !sourceLink.value;
+    loadLink.disabled = rumoButton.disabled = busy || !sourceLink.value.trim(); clearLink.disabled = busy || !sourceLink.value;
     useExisting.hidden = !pendingHistory; useExisting.disabled = busy;
     retry.hidden = !uncertain; retry.disabled = busy;
     importButton.disabled = busy || uncertain || !!imported || !(mode === 'archive' ? selected : chosenFile && chosenFileHash);
@@ -336,6 +339,28 @@ export function setup(ctx: SpindleFrontendContext) {
       if (selected) { previewName.focus({ preventScroll: true }); preview.scrollIntoView?.({ block: 'start', behavior: 'auto' }); }
       else status.scrollIntoView?.({ block: 'nearest', behavior: 'auto' });
     }
+  }
+  async function previewRumo() {
+    if (disposed || busy || mode !== 'archive' || !sourceLink.value.trim()) return;
+    let source: ReturnType<typeof parseJanitorLink>;
+    try { source = parseJanitorLink(sourceLink.value); }
+    catch (error) { message(error instanceof Error ? error.message : 'Paste a JanitorAI character link.', 'error'); return; }
+    if (source.kind !== 'character') { message('Paste a JanitorAI character link to get it from rumotouchy. Chat links need JAR.', 'warning'); return; }
+    const token = ++generation;
+    resetSelection(); busy = true; updateControls(); renderList();
+    message('The rumotouchy extractor is reading this character, its lorebooks and scripts. This usually takes 1–3 minutes…');
+    try {
+      if (!await permission('cors_proxy')) { message('Allow the CORS proxy to get this character from rumotouchy.', 'warning'); return; }
+      if (disposed || token !== generation) return;
+      const card = await client.request('rumo-preview', '', undefined, undefined, source) as JarCardResult;
+      if (disposed || token !== generation) return;
+      selected = withSource(card, characterPageUrl(sourceLink.value)); restoreOutcome(); renderPreview();
+      message(uncertain ? 'An earlier import could not be confirmed. Check your character library before retrying.' : imported ? 'This character is already imported.' : 'Read by the rumotouchy extractor. Review the card and its lorebooks, then choose Import to Lumiverse.');
+    } catch (error) { if (!isAbort(error) && !disposed && token === generation) message(error instanceof Error ? error.message : 'The rumotouchy extractor could not read this character. Try again later.', 'error'); }
+    finally { if (!disposed && token === generation) { busy = false; renderList(); updateControls(); } }
+    if (disposed || token !== generation) return;
+    syncLorebooks();
+    if (selected) { previewName.focus({ preventScroll: true }); preview.scrollIntoView?.({ block: 'start', behavior: 'auto' }); }
   }
   async function checkConnection() {
     if (disposed || busy) return;

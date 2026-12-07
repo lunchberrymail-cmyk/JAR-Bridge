@@ -61,7 +61,7 @@ export interface JarLinkResult {
 }
 export type JarCommand = 'check' | 'connect' | 'list' | 'card' | 'conversations' | 'history' | 'preview-link'
   | 'lorebooks' | 'capture-lorebook' | 'rebuild-lorebook' | 'attach-lorebook' | 'delete-records' | 'record-details'
-  | 'direct-save' | 'direct-status' | 'direct-clear' | 'direct-preview' | 'attach-scripts' | 'detach-scripts' | 'rebuild-lumiverse' | 'extract-rumotouchy'
+  | 'direct-save' | 'direct-status' | 'direct-clear' | 'direct-preview' | 'attach-scripts' | 'detach-scripts' | 'rebuild-lumiverse' | 'extract-rumotouchy' | 'rumo-preview'
   | 'script-characters' | 'script-list' | 'script-save' | 'script-remove' | 'script-test' | 'cancel';
 export interface JarRequest {
   type: 'jar_bridge:request'; id: string; command: JarCommand;

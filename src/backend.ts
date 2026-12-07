@@ -10,19 +10,19 @@ import { createLinkIndex } from './link-index';
 import { registerUuidHost } from './uuid-host';
 import { createJanitorDirect } from './janitor-direct';
 import { createScriptHost } from './script-host';
-import { createExtractionStore, extractCharacter, extraScripts, toExtraction, withExtraction } from './rumotouchy';
+import { createExtractionStore, extractCharacter, extraScripts, rumoAvatar, rumoCharacterId, rumoLorebooks, toExtraction, toRumoCard, withExtraction } from './rumotouchy';
 import { hasScriptMacro, toScripts, withoutScriptMacros, withScriptMacro } from './script-source';
 import { createMyScripts } from './my-scripts';
 
 type Job = { id: string; cancelled: boolean; timer: ReturnType<typeof setTimeout>; abort: AbortController };
 /** A rebuild with the user's own AI can take minutes for a large lorebook. */
-const LONG_COMMANDS: Record<string, number> = { 'rebuild-lumiverse': 15 * 60_000, 'extract-rumotouchy': 10 * 60_000 };
+const LONG_COMMANDS: Record<string, number> = { 'rebuild-lumiverse': 15 * 60_000, 'extract-rumotouchy': 10 * 60_000, 'rumo-preview': 10 * 60_000 };
 /** Room for a whole rebuilt lorebook; chat presets often allow far less. */
 const REBUILD_MAX_TOKENS = 8192;
 const requestChannel = 'jar_bridge:request';
 const responseChannel = 'jar_bridge:response';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const commands = new Set(['check', 'connect', 'list', 'card', 'conversations', 'history', 'preview-link', 'lorebooks', 'capture-lorebook', 'rebuild-lorebook', 'attach-lorebook', 'delete-records', 'record-details', 'direct-save', 'direct-status', 'direct-clear', 'direct-preview', 'attach-scripts', 'detach-scripts', 'rebuild-lumiverse', 'extract-rumotouchy', 'script-characters', 'script-list', 'script-save', 'script-remove', 'script-test']);
+const commands = new Set(['check', 'connect', 'list', 'card', 'conversations', 'history', 'preview-link', 'lorebooks', 'capture-lorebook', 'rebuild-lorebook', 'attach-lorebook', 'delete-records', 'record-details', 'direct-save', 'direct-status', 'direct-clear', 'direct-preview', 'attach-scripts', 'detach-scripts', 'rebuild-lumiverse', 'extract-rumotouchy', 'rumo-preview', 'script-characters', 'script-list', 'script-save', 'script-remove', 'script-test']);
 /** Lumiverse entity IDs are opaque; accept only short route-safe tokens. */
 function isEntityId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value);
@@ -95,7 +95,7 @@ export function setupJarBackend(api: SpindleAPI): () => void {
     const job: Job = { id, cancelled: false, abort: new AbortController(), timer: setTimeout(() => {
       if (!disposed && jobs.get(owner) === job) {
         job.cancelled = true; job.abort.abort(); jobs.delete(owner); binding.cancel(userId, frontendSessionId, id);
-        reply({ error: command === 'rebuild-lumiverse' ? 'Your Lumiverse AI took longer than 15 minutes, so the rebuild was stopped. Try a faster model, then try again.' : command === 'extract-rumotouchy' ? 'The rumotouchy extractor took too long. Try again later.' : 'JAR took too long to respond. Check JAR, then try again.' });
+        reply({ error: command === 'rebuild-lumiverse' ? 'Your Lumiverse AI took longer than 15 minutes, so the rebuild was stopped. Try a faster model, then try again.' : command === 'extract-rumotouchy' || command === 'rumo-preview' ? 'The rumotouchy extractor took too long. Try again later.' : 'JAR took too long to respond. Check JAR, then try again.' });
       }
     }, LONG_COMMANDS[command] ?? 90_000) };
     jobs.set(owner, job);
@@ -159,6 +159,31 @@ export function setupJarBackend(api: SpindleAPI): () => void {
               : command === 'script-save' ? await myScripts.save(request.characterId, request.script, userId)
                 : command === 'script-remove' ? await myScripts.remove(request.characterId, request.scriptId, userId)
                   : await myScripts.test(request.characterId, request.script, request.lastMessage, userId);
+          if (current()) reply({ result });
+          return;
+        }
+        // Cards read through the rumotouchy extractor: JAR is not involved.
+        const rumoId = rumoCharacterId(request.recordId);
+        if (command === 'rumo-preview' || (rumoId && command === 'lorebooks')) {
+          const granted = await api.permissions.getGranted();
+          if (!current()) return;
+          if (!granted.includes('cors_proxy')) throw new Error('Allow Local JAR connection (the CORS proxy) in this extension’s permissions, then try again.');
+          let result: JarCardResult | JarLorebooksResult;
+          if (command === 'rumo-preview') {
+            const link = parseJanitorLink(request.sourceUrl);
+            if (link.kind !== 'character') throw new Error('Paste a JanitorAI character link to get it from rumotouchy.');
+            // Sends only the character's public JanitorAI link to the third-party site.
+            const found = await extractCharacter(api, link.characterId, { force: request.force === true, keywords: typeof request.keywords === 'string' ? request.keywords : '', current });
+            if (!found || !current()) return;
+            await extractions.save(toExtraction(found, link.characterId, Date.now()));
+            const avatar = await rumoAvatar(api, found.avatar_url);
+            if (!current()) return;
+            result = toRumoCard(found, link.characterId, avatar);
+          } else {
+            const saved = await extractions.load(rumoId);
+            if (!saved) throw new Error('JAR Bridge no longer has this character’s rumotouchy result. Get it from rumotouchy again.');
+            result = rumoLorebooks(saved);
+          }
           if (current()) reply({ result });
           return;
         }
@@ -355,11 +380,15 @@ export function setupJarBackend(api: SpindleAPI): () => void {
           const granted = await api.permissions.getGranted();
           if (!current()) return;
           if (!granted.includes('characters')) throw new Error('Allow Characters to run scripts on this character.');
-          const record = object(await get({ kind: 'card', recordId: request.recordId }));
-          if (!current()) return;
-          if (record.id !== request.recordId) throw new Error('JAR returned a different character. Preview the link again.');
-          const jarScripts = toScripts(record);
-          const scripts = [...jarScripts, ...extraScripts(jarScripts, await extractions.load(characterIdOf(record)))];
+          let scripts;
+          if (rumoId) scripts = (await extractions.load(rumoId))?.scripts ?? [];
+          else {
+            const record = object(await get({ kind: 'card', recordId: request.recordId }));
+            if (!current()) return;
+            if (record.id !== request.recordId) throw new Error('JAR returned a different character. Preview the link again.');
+            const jarScripts = toScripts(record);
+            scripts = [...jarScripts, ...extraScripts(jarScripts, await extractions.load(characterIdOf(record)))];
+          }
           if (!current()) return;
           if (!scripts.length) throw new Error('JAR found no scripts with public code for this character.');
           const character = await api.characters.get(request.characterId, userId);

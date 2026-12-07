@@ -153,3 +153,55 @@ test('the panel offers rumotouchy, sends the user’s words, then shows the extr
   expect(ui.root.textContent).toContain('recovered by the rumotouchy extractor');
   expect(button('Get again from rumotouchy…')).toBeDefined();
 });
+
+describe('getting the whole character from the site, without JAR', () => {
+  const FULL = { ...SITE_RESULT, display_title: 'She Sends You to War | Orthea', personality: 'Orthea is a general.', scenario: 'A war tent.', first_message: 'Hello.', alternate_greetings: ['Hi again.', 'Hello.'],
+    example_dialogs: '', system_prompt: 'Stay in character.', post_history_instructions: '', creator_notes_html: '<p>Notes</p>', tags: ['RPG'], creator_name: 'X_Gregory_X', showdefinition: false,
+    avatar_url: 'https://janitorsunite.b-cdn.net/bot-avatars/a.webp?width=1200' };
+
+  test('the backend returns the card, then its lorebooks and scripts, without calling JAR', async () => {
+    let handler: (payload: unknown, userId: string, sessionId?: string) => void = () => {};
+    const replies: any[] = [], urls: string[] = [], files = new Map<string, string>();
+    const api: any = {
+      host: { extensionInstallationId: 'installed-one', capabilities: { 'frontend-session-routing-v1': 1 } },
+      storage: {
+        read: async (path: string) => { if (path === 'installation.json') return JSON.stringify({ schemaVersion: 1, ownerUserId: 'owner', installationId: 'installed-one' }); if (!files.has(path)) throw new Error('missing'); return files.get(path)!; },
+        write: async (path: string, data: string) => { files.set(path, data); }, delete: async (path: string) => { files.delete(path); }, list: async () => [...files.keys()],
+      },
+      users: { getRole: async () => 'user' },
+      permissions: { getGranted: async () => ['cors_proxy', 'characters'] },
+      cors: async (url: string) => { urls.push(url);
+        if (url.includes('b-cdn.net')) return { status: 200, headers: { 'content-type': 'image/webp' }, body: 'QUJD' };
+        return url.endsWith('/start') ? json({ ok: true, job_id: 'job1' }) : json({ status: 'done', ok: true, results: [FULL] }); },
+      characters: { get: async (id: string) => ({ id, name: 'Orthea', description: 'Desc', scenario: 'Scene' }), update: async (_id: string, patch: any) => ({ ...patch }) },
+      onFrontendMessage: (fn: typeof handler) => { handler = fn; return () => {}; },
+      sendToFrontend: (payload: unknown) => { replies.push(payload); },
+    };
+    cleanups.push(setupJarBackend(api));
+    const send = (payload: any) => handler({ type: 'jar_bridge:request', ...payload }, 'owner', 'tab-one');
+    const result = async (id: string) => { for (let i = 0; i < 400 && !replies.some(r => r.id === id); i++) await settle(); return replies.find(r => r.id === id); };
+    send({ id: 'p1', command: 'rumo-preview', sourceUrl: `https://janitorai.com/characters/${CHARACTER}_character-orthea` });
+    const card = (await result('p1')).result;
+    expect(card.recordId).toBe(`rumo-${CHARACTER}`);
+    expect(card.avatarDataUrl).toBe('data:image/webp;base64,QUJD');
+    expect(card.card.data).toMatchObject({ name: 'Orthea', description: 'Orthea is a general.', scenario: 'A war tent.', first_mes: 'Hello.', alternate_greetings: ['Hi again.'], system_prompt: 'Stay in character.', creator: 'X_Gregory_X', tags: ['RPG'] });
+    send({ id: 'p2', command: 'lorebooks', recordId: `rumo-${CHARACTER}`, baseUrl: 'http://127.0.0.1:4577' });
+    const books = (await result('p2')).result;
+    // Every book imports with the card, except the lore of scripts that run.
+    expect(books.books.map((book: any) => [book.kind, book.title])).toEqual([['public', 'World Book 3.0'], ['public', 'Sex Module'], ['public', 'Sex Module Injection']]);
+    expect(books.scripts.map((script: any) => script.id)).toEqual(['engine', 'blight']);
+    send({ id: 'p3', command: 'attach-scripts', recordId: `rumo-${CHARACTER}`, characterId: '00000000-0000-4000-8000-000000000001', baseUrl: 'http://127.0.0.1:4577' });
+    expect((await result('p3')).result.scripts.map((script: any) => script.title)).toEqual(['Civilization Engine', 'Demon Blight']);
+    expect(urls.some(url => url.startsWith('http://127.0.0.1'))).toBe(false);
+  });
+
+  test('keeps the avatar to JanitorAI’s image hosts', async () => {
+    const { rumoAvatar } = await import('../src/rumotouchy');
+    const calls: string[] = [];
+    const api: any = { cors: async (url: string) => { calls.push(url); return { status: 200, headers: { 'content-type': 'image/png' }, body: 'QQ==' }; } };
+    expect(await rumoAvatar(api, 'http://janitorsunite.b-cdn.net/a.png')).toBeUndefined();
+    expect(await rumoAvatar(api, 'https://evil.example/a.png')).toBeUndefined();
+    expect(await rumoAvatar(api, 'https://ella.janitorai.com/bot-avatars/a.png')).toBe('data:image/png;base64,QQ==');
+    expect(calls).toEqual(['https://ella.janitorai.com/bot-avatars/a.png']);
+  });
+});

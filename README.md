@@ -140,7 +140,9 @@ Under the link field, **Experimental: use your JanitorAI login instead of JAR** 
 
 ## Phone or tablet without JAR
 
-Use **Help and import guide → Phone or tablet · card file**. The guide links to [JannyAI](https://jannyai.com/) and [DataCat](https://datacat.run/) as character-card download alternatives, depending on availability and the creator's settings. Download an actual card, then return to **Import card file**.
+Paste a JanitorAI character link and choose **Get card, lorebooks and scripts from rumotouchy**. JAR Bridge sends only the link to the [rumotouchy extractor](https://extractor.rumotouchy.top/), a third-party site not run by JAR or Lumiverse, from the Lumiverse server. It reads the card (hidden definitions too), every lorebook it can find, closed ones included, and script code, usually in 1–3 minutes. Review the card and choose **Import to Lumiverse**: its lorebooks are imported and attached with it, and its scripts are turned on, as with JAR. Books that are the lore of a script the bridge runs are left out so nothing is added twice. Closed lorebooks have guessed keywords, and the site can miss entries even in public books, so review them after import. The site is unofficial and may change or go offline. Chat links still need JAR.
+
+Without either, use **Help and import guide → Phone or tablet · card file**. The guide links to [JannyAI](https://jannyai.com/) and [DataCat](https://datacat.run/) as character-card download alternatives, depending on availability and the creator's settings. Download an actual card, then return to **Import card file**.
 
 For lorebooks, including closed ones, the guide also links to [Sucker](https://sucker.severian.dev/). It works as a proxy in JanitorAI's API settings: chat with the character, and it extracts the card and the lorebook entries your messages trigger. Follow the instructions on its page; it only works when the creator allows proxies. Import a lorebook file from Lumiverse's World Info panel and attach it to the character there.
 
