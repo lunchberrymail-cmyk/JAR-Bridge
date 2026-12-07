@@ -184,7 +184,7 @@ describe('getting the whole character from the site, without JAR', () => {
     const card = (await result('p1')).result;
     expect(card.recordId).toBe(`rumo-${CHARACTER}`);
     expect(card.avatarDataUrl).toBe('data:image/webp;base64,QUJD');
-    expect(card.card.data).toMatchObject({ name: 'Orthea', description: 'Orthea is a general.', scenario: 'A war tent.', first_mes: 'Hello.', alternate_greetings: ['Hi again.'], system_prompt: 'Stay in character.', creator: 'X_Gregory_X', tags: ['RPG'] });
+    expect(card.card.data).toMatchObject({ name: 'She Sends You to War | Orthea', description: 'Orthea is a general.', scenario: 'A war tent.', first_mes: 'Hello.', alternate_greetings: ['Hi again.'], system_prompt: 'Stay in character.', creator: 'X_Gregory_X', tags: ['RPG'] });
     send({ id: 'p2', command: 'lorebooks', recordId: `rumo-${CHARACTER}`, baseUrl: 'http://127.0.0.1:4577' });
     const books = (await result('p2')).result;
     // Every book imports with the card, except the lore of scripts that run.

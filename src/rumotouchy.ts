@@ -88,7 +88,7 @@ export function toExtraction(result: Record<string, unknown>, characterId: strin
     scripts.push({ id: text(script.id, 120) || String(scripts.length), title: text(script.title, 200) || 'Untitled script', source });
     if (scripts.length >= MAX_SCRIPTS) break;
   }
-  const name = text(result.name, 500) || text(result.display_title, 500);
+  const name = text(result.display_title, 500) || text(result.name, 500);
   return { schemaVersion: 1, characterId: characterId.toLowerCase(), extractedAt, ...(name ? { name } : {}), books: [...books.values()], scripts };
 }
 
@@ -173,7 +173,7 @@ export async function rumoAvatar(api: Pick<SpindleAPI, 'cors'>, value: unknown):
 /** The site's character as a card, including a definition the creator hid. */
 export function toRumoCard(found: Record<string, unknown>, characterId: string, avatarDataUrl?: string): JarCardResult {
   const strings = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
-  const meta = { name: text(found.name, 500) || text(found.display_title, 500), personality: found.personality, scenario: found.scenario,
+  const meta = { name: text(found.display_title, 500) || text(found.name, 500), personality: found.personality, scenario: found.scenario,
     first_messages: [text(found.first_message, 200_000), ...strings(found.alternate_greetings)], example_dialogs: found.example_dialogs,
     description: found.creator_notes_html, custom_tags: found.tags, creator_name: found.creator_name, showdefinition: found.showdefinition };
   let card: JarCardResult;
