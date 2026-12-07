@@ -31,34 +31,58 @@ const text = (value: unknown, limit: number) => typeof value === 'string' ? valu
  */
 const MIN_SENTENCE = 20;
 const SCRIPT_SHARE = 0.7;
+/** A camelCase code name used as a label, like "keywordsRaw:"; lore labels are words. */
+const FIELD_LINE = /^\s*[a-z]+(?:[A-Z][a-z0-9]*)+\s*:/;
 const flat = (value: string) => value.replace(/\\[nrt]/g, ' ').replace(/\\(['"`])/g, '$1').replace(/[‘’]/g, "'")
   .replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
 const bare = (value: string) => flat(value).replace(/[.,;!?…]+$/, '');
-const sentences = (value: string) => value.split(/(?<=[.!?…]["'”’)\]]*)\s+(?=\S)/).map(part => part.trim()).filter(Boolean);
-const clauses = (value: string) => value.split(/(?<=[.!?…;,])\s+/).map(part => part.trim()).filter(Boolean);
+/** Sentences and lines (a script writes one string per line), each with the break after it. */
+const sentences = (value: string) => {
+  const raw = value.split(/(\s*\n\s*|(?<=[.!?…]["'”’)\]]*)[ \t]+(?=\S))/);
+  const parts: { text: string; gap: string }[] = [];
+  for (let i = 0; i < raw.length; i += 2) {
+    const text = raw[i].trim();
+    const gap = (raw[i + 1] || '').includes('\n') ? (raw[i + 1].match(/\n/g) || []).join('') : ' ';
+    if (text) parts.push({ text, gap });
+    else if (parts.length && gap !== ' ') parts[parts.length - 1].gap = gap;
+  }
+  return parts;
+};
+const clauses = (value: string) => value.split(/\s*\n\s*|(?<=[.!?…;,])\s+/).map(part => part.trim()).filter(Boolean);
+/** A line that is a script's saved state, like {"version":"1.0",…}. */
+const stateLine = (line: string) => {
+  const value = line.trim();
+  if (!/^[[{]/.test(value)) return false;
+  try { return typeof JSON.parse(value) === 'object'; } catch { return false; }
+};
 
 /** Entries without text already in the card or in a script the bridge runs, nor repeats. */
 export function cleanEntries<T extends Record<string, unknown>>(entries: T[], knownTexts: unknown[]): T[] {
-  const known = flat(knownTexts.filter(value => typeof value === 'string').join('\n'));
+  // Scripts often build one sentence from pieces: "…infestation " + "of grotesque…".
+  const known = flat(knownTexts.filter(value => typeof value === 'string').join('\n').replace(/(["'`])\s*\+\s*\1/g, ''));
   const isKnown = (part: string, min: number) => { const value = bare(part); return value.length >= min && !!known && known.includes(value); };
   const trimmed = entries.map((entry, index) => {
-    const content = String(entry.content || '');
-    const keyless = !entry.constant && !(Array.isArray(entry.key) && entry.key.length);
-    if (keyless && /^<\/[^>]{1,80}>/.test(content)) return undefined;
+    // A script's own fields ("keywordsRaw: …") come back as lines of lore.
+    const content = String(entry.content || '').split('\n').filter(line => !FIELD_LINE.test(line) && !stateLine(line)).join('\n').trim();
+    // Without keywords an entry never fires; the ones the site returns are script appends.
+    if (!entry.constant && !(Array.isArray(entry.key) && entry.key.length)) return undefined;
+    if (/^<\/[^>]{1,80}>/.test(content)) return undefined;
     const parts = clauses(content);
     const total = parts.reduce((sum, part) => sum + part.length, 0);
     const fromScripts = parts.filter(part => isKnown(part, 12)).reduce((sum, part) => sum + part.length, 0);
     if (total && fromScripts / total >= SCRIPT_SHARE) return undefined;
     const all = sentences(content);
-    return { index, total: all.length, parts: all.filter(part => !isKnown(part, MIN_SENTENCE)) };
-  }).filter((item): item is { index: number; total: number; parts: string[] } => !!item);
+    return { index, content, total: all.length, parts: all.filter(part => !isKnown(part.text, MIN_SENTENCE)) };
+  }).filter(item => !!item);
+  const size = (parts: { text: string }[]) => parts.reduce((sum, part) => sum + part.text.length + 1, 0);
   // The shortest copy of a padded entry is its plain text, so it claims its sentences first.
   const seen = new Set<string>();
   const kept = new Map<number, string>();
-  for (const item of [...trimmed].sort((a, b) => a.parts.join(' ').length - b.parts.join(' ').length || a.index - b.index)) {
-    const fresh = item.parts.filter(part => { const value = bare(part); return value.length < MIN_SENTENCE || !seen.has(value); });
-    for (const part of fresh) seen.add(bare(part));
-    const content = fresh.join(' ').trim();
+  for (const item of [...trimmed].sort((a, b) => size(a.parts) - size(b.parts) || a.index - b.index)) {
+    const fresh = item.parts.filter(part => { const value = bare(part.text); return value.length < MIN_SENTENCE || !seen.has(value); });
+    for (const part of fresh) seen.add(bare(part.text));
+    // An untouched entry keeps its own layout; a trimmed one keeps its line breaks.
+    const content = fresh.length === item.total ? item.content : fresh.map((part, i) => part.text + (i < fresh.length - 1 ? part.gap : '')).join('').trim();
     // What is left of a trimmed entry is kept only if it still says something.
     if (content && (fresh.length === item.total || content.length >= 15)) kept.set(item.index, content);
   }

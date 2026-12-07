@@ -72,16 +72,21 @@ describe('turning the site’s result into books and scripts', () => {
         { _lorebook_id: 'npcs', _lorebook_title: 'NPCs', comment: 'Silverridge', content: core, keywords: ['Silverridge'] },
         { _lorebook_id: 'npcs', _lorebook_title: 'NPCs', comment: 'Silverridge', content: `${core} ${tips}`, keywords: ['Silverridge'] },
         { _lorebook_id: 'npcs', _lorebook_title: 'NPCs', comment: 'Append', content: '</Kieran>, aware of the social hierarchy, keeps his guard up.', keywords: [] },
-        { _lorebook_id: 'uni', _lorebook_title: 'Silverridge University', comment: 'Paper', content: paper, keywords: ['Silverline'] },
+        { _lorebook_id: 'uni', _lorebook_title: 'Silverridge University', comment: 'Paper', content: `${paper}\nkeywordsRaw: Silverline, paper`, keywords: ['Silverline'] },
         { _lorebook_id: 'uni', _lorebook_title: 'Silverridge University', comment: 'Rule', content: 'Always on.', constant: true },
+        // A script's saved state and generated rules.
+        { _lorebook_id: 'uni', _lorebook_title: 'Silverridge University', comment: 'State', content: `{"version":"1.0","territories":[]}\nSimulation mode: ACTIVE\n${roads}\n${tips}`, keywords: ['version'] },
+        { _lorebook_id: 'npcs', _lorebook_title: 'NPCs', comment: 'Team', content: `### Wolverines\n> The Wolverines are the university football team.\n${roads}`, keywords: ['Wolverines'] },
+        { _lorebook_id: 'npcs', _lorebook_title: 'NPCs', comment: 'Never fires', content: 'Text with no keywords can never be triggered.', keywords: [] },
       ],
+      // The script builds one of its lines from pieces, as many do.
       scripts: [{ id: 'colorado', title: 'Colorado', type: 'advanced', status: 'direct_code',
-        js_source: `const lines = ['${tips.replace(/'/g, "\\'")}', '${roads}'];\ncontext.character.personality += lines.join(' ');` }],
+        js_source: `const lines = ['${tips}',\n  'The character checks road and weather ' +\n  'conditions before long mountain drives.'];\ncontext.character.personality += lines.join(' ');` }],
     };
     const saved = toExtraction(result, CHARACTER, 500);
     expect(saved.books.map(book => [book.title, book.entries.map(entry => entry.content)])).toEqual([
       ['Silverridge University', [paper, 'Always on.']],
-      ['NPCs', [core]],
+      ['NPCs', [core, '### Wolverines\n> The Wolverines are the university football team.']],
     ]);
     expect(saved.books[1].entries[0]).toMatchObject({ uid: 0, displayIndex: 0, key: ['Silverridge'] });
     expect(saved.scripts.map(script => script.id)).toEqual(['colorado']);
