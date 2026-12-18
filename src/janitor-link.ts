@@ -6,9 +6,10 @@ const INVALID_LINK = 'Paste a full JanitorAI character or chat link from https:/
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 // The name part after the ID is decorative and never sent anywhere: the link is
 // rebuilt from the ID. JanitorAI keeps emojis and symbols in it, raw or
-// percent-encoded (e.g. `_character-takoda-%E2%9C%A9-riv-ally`).
+// percent-encoded (e.g. `_character-takoda-%E2%9C%A9-riv-ally`). It follows the
+// ID after `-`, `_character-` or a bare `_` (e.g. `_vivienne-rocher-an-alpha`).
 const SLUG = '[^/?#\\\\\\s]{1,600}';
-const CHARACTER_PATH = new RegExp(`^/characters/(${UUID})(?:(?:-|_character-)${SLUG})?/?$`, 'i');
+const CHARACTER_PATH = new RegExp(`^/characters/(${UUID})(?:[-_]${SLUG})?/?$`, 'i');
 // JAR's chat-export tests document /chats/<id>/messages/<id> permalinks.
 const CHAT_PATH = /^\/chats\/([1-9]\d{0,31})(?:\/messages\/[1-9]\d{0,31})?\/?$/;
 

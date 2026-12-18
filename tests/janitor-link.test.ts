@@ -7,7 +7,7 @@ const chatUrl = 'https://janitorai.com/chats/12345';
 
 describe('explicit JanitorAI link parsing', () => {
   test('canonicalizes character links and the observed slug formats', () => {
-    for (const input of [characterUrl, `${characterUrl}/`, `${characterUrl}-a-character`, `${characterUrl}_character-a-character`, ` HTTPS://WWW.JANITORAI.COM/characters/${characterId.toUpperCase()}_character-A-Character?utm_source=test#details `]) {
+    for (const input of [characterUrl, `${characterUrl}/`, `${characterUrl}-a-character`, `${characterUrl}_character-a-character`, `${characterUrl}_vivienne-rocher-an-alpha`, ` HTTPS://WWW.JANITORAI.COM/characters/${characterId.toUpperCase()}_character-A-Character?utm_source=test#details `]) {
       expect(parseJanitorLink(input)).toEqual({ kind: 'character', characterId, sourceUrl: characterUrl });
     }
   });
@@ -24,7 +24,7 @@ describe('explicit JanitorAI link parsing', () => {
   });
 
   test('rejects nonstrings, bare IDs, malformed links, and unsupported routes', () => {
-    for (const input of [undefined, null, 12345, {}, [], '', ' ', characterId, '12345', 'janitorai.com/chats/12345', '//janitorai.com/chats/12345', 'https://janitorai.com', 'https://janitorai.com/', 'https://janitorai.com/my_chats', 'https://janitorai.com/hampter/chats/12345', 'https://janitorai.com/chat/12345', `${chatUrl}/settings`, `${chatUrl}/messages`, `${chatUrl}/messages/nope`, `${characterUrl}/edit`, `${characterUrl}_unrecognized`, `${characterUrl}-`, `${characterUrl}_character-`, 'https://janitorai.com/characters/not-a-uuid']) {
+    for (const input of [undefined, null, 12345, {}, [], '', ' ', characterId, '12345', 'janitorai.com/chats/12345', '//janitorai.com/chats/12345', 'https://janitorai.com', 'https://janitorai.com/', 'https://janitorai.com/my_chats', 'https://janitorai.com/hampter/chats/12345', 'https://janitorai.com/chat/12345', `${chatUrl}/settings`, `${chatUrl}/messages`, `${chatUrl}/messages/nope`, `${characterUrl}/edit`, `${characterUrl}-`, `${characterUrl}_`, 'https://janitorai.com/characters/not-a-uuid']) {
       expect(() => parseJanitorLink(input)).toThrow('Paste a full JanitorAI character or chat link');
     }
   });
